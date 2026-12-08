@@ -731,6 +731,16 @@ struct llama_moe_cache::impl {
             if (!d.ctx) {
                 continue;
             }
+            if (slots_per_layer > 0 && !no_alloc) {
+                // the slots set the size, not a budget. on Windows the driver may use slow shared memory instead of failing
+                size_t mem_free  = 0;
+                size_t mem_total = 0;
+                ggml_backend_dev_memory(ggml_backend_buft_get_device(d.buft), &mem_free, &mem_total);
+                if (d.buf_size > mem_free) {
+                    LLAMA_LOG_WARN("%s: the MoE cache needs %.0f MiB, but %s has only %.0f MiB free: use fewer than %d slots per layer (--moe-cache-nopause)\n", __func__,
+                        d.buf_size/1024.0/1024.0, ggml_backend_buft_name(d.buft), mem_free/1024.0/1024.0, slots_per_layer);
+                }
+            }
             d.buf = llama_memory_bufs::alloc_buf(d.ctx.get(), d.buft, no_alloc, "MoE cache");
             if (!no_alloc) {
                 ggml_backend_buffer_clear(d.buf.get(), 0);

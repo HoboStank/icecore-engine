@@ -2767,6 +2767,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
             }
+            if (value == 0 && params.moe_cache_nopause > 0) {
+                return; // --moe-cache-nopause sets the size
+            }
             params.moe_cache_size = (size_t) value*1024*1024;
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_MIB"));
