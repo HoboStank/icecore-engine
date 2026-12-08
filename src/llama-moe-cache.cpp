@@ -401,8 +401,8 @@ struct llama_moe_cache::impl {
     float    cpu_share = 0.0f;
     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
     int32_t  n_zero    = 0; // zero slots per group
-    int32_t  n_stage   = 0; // prompt mode (QWEN4_PROMPT_STAGE=1): staging slots per group, one per expert
-    bool     fill      = false; // prompt fill (QWEN4_PROMPT_FILL=1, with prompt mode): prompt batches fill empty slots
+    int32_t  n_stage   = 0; // prompt mode (QWEN4_PROMPT_STAGE=0 turns it off): staging slots per group, one per expert
+    bool     fill      = false; // prompt fill (QWEN4_PROMPT_FILL=0 turns it off): prompt batches fill empty slots
     bool     pool      = false; // QWEN4_POOL_CLASS=1: pooled ClassLRU on the GPU
 
     // slots per layer of the lookup on the GPU, 0 = lookup on the CPU
@@ -516,15 +516,19 @@ struct llama_moe_cache::impl {
         n_zero = this->cpu_share > 0.0f ? std::min<int32_t>(n_expert_used, 64) : 0;
         // prompt mode: batches too large for the slots read the cached experts from the cache and the others
         // from n_expert staging slots after the cached ones, filled by the GPU op
-        if (const char * p = getenv("QWEN4_PROMPT_STAGE"); nopause > 0 && p != nullptr && atoi(p) > 0) {
-            n_stage = (int32_t) groups[0].ref[0]->ne[2];
-            for (const group & g : groups) {
-                GGML_ASSERT(g.ref[0]->ne[2] == n_stage);
-            }
-            LLAMA_LOG_WARN("%s: prompt mode on: %d staging slots per group\n", __func__, n_stage);
-            if (const char * q = getenv("QWEN4_PROMPT_FILL"); q != nullptr && atoi(q) > 0) {
-                fill = true;
-                LLAMA_LOG_WARN("%s: prompt fill on: prompt batches put the experts they fetch into empty slots\n", __func__);
+        // on by default: QWEN4_PROMPT_STAGE=0 saves the memory of the staging slots, QWEN4_PROMPT_FILL=0 leaves empty slots empty
+        auto env_on = [](const char * name) {
+            const char * p = getenv(name);
+            return p == nullptr || *p == '\0' || atoi(p) > 0;
+        };
+        if (nopause > 0 && env_on("QWEN4_PROMPT_STAGE")) {
+            const int64_t n_expert = groups[0].ref[0]->ne[2];
+            if (n_expert <= QWEN4_NOPAUSE_MAX_EXPERT && std::all_of(groups.begin(), groups.end(), [&](const group & g) { return g.ref[0]->ne[2] == n_expert; })) {
+                n_stage = (int32_t) n_expert;
+                fill    = env_on("QWEN4_PROMPT_FILL");
+                LLAMA_LOG_WARN("%s: prompt mode on: %d staging slots per group, prompts %s\n", __func__, n_stage, fill ? "fill empty slots" : "leave empty slots empty");
+            } else {
+                LLAMA_LOG_WARN("%s: prompt mode off: it needs the same number of experts in every layer, at most %d\n", __func__, QWEN4_NOPAUSE_MAX_EXPERT);
             }
         }
         if (const char * p = getenv("QWEN4_POOL_CLASS"); nopause > 0 && p != nullptr && atoi(p) > 0) {
