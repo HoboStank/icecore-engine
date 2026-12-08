@@ -22,6 +22,8 @@ The cache rows use the command of `start.cmd`. The last row has everything on th
 
 With a quarter I only gave llama.cpp's own cache three questions: 119 tokens/s, against 145 here on the same three.
 
+The reading gain is for long texts. With a few short questions it read a bit slower than llama.cpp's own cache, in the one run I did. So dont be surprised if your report shows that too.
+
 These are for my card, on my PC. Yours will be different, because a slower PCIe slot and slower RAM matter a lot here. The first answers after a start can also be a lot slower, because a part of the model still has to come from your disk.
 
 ## Which cards
@@ -109,7 +111,9 @@ Leave `--moe-cache-nopause` out and the new cache is off. The rest are environme
 
 ## Known limits
 
-- With experts in RAM the words can differ a little from having everything on the card. Prompts get read in other block sizes, and that changes the rounding. When I made both read one token at a time, the words were identical.
+- With experts in RAM the words can differ a little from having everything on the card. I think that's rounding, because prompts get read in other blocks. With an earlier build I made both read one token at a time, and then all 27 answers were identical.
+- The words can also differ a little from card to card. On the same three questions, the code for RTX 20, 30 and 40 wrote other answers than the code for my 5090. They were normal answers, just not word for word the same. I havent found out why.
+- With `QWEN4_PROMPT_STAGE=0` the words can differ from processor to processor too. I saw that on my own PC, with two versions of the processor code.
 - An 8-bit context also gives slightly other words than the official build (`-ctk q8_0 -ctv q8_0`).
 - Exact mode was only checked with the Q4_K_M file and 2 guessed tokens. With 2-bit and 3-bit files it isnt exact if you guess more than 4 ahead.
 - Only Qwen4-35B-A3B is tested. Other expert models may work.
