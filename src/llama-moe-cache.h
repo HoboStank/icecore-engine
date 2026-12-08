@@ -42,7 +42,8 @@ class llama_moe_cache {
 public:
     // backends are all the backends of the context, each GPU gets its own cache of the given size for the layers assigned to it
     // cpu_share is the share of the misses computed on the CPU instead of uploaded
-    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share);
+    // nopause > 0: the lookup runs on the GPU with nopause slots per layer (see ggml-qwen4-nopause.h)
+    llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, int32_t nopause = 0);
     ~llama_moe_cache();
 
     // the experts of w in the cache, nullptr if w is not cached
@@ -70,6 +71,9 @@ public:
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
+
+    // called before each decode: logs the hits and misses of small ubatches every 64 of them
+    void log_progress(int64_t n_tokens);
 
 private:
     struct impl;

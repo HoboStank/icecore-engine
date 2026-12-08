@@ -619,6 +619,7 @@ struct common_params {
 
     size_t moe_cache_size      = 0;    // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
     float  moe_cache_cpu_share = 0.0f; // share of the MoE cache misses computed on the CPU instead of uploaded
+    int32_t moe_cache_nopause  = 0;    // slots per layer of a MoE cache whose lookup runs on the GPU, 0 = CPU lookup
 
     common_conversation_mode conversation_mode = COMMON_CONVERSATION_MODE_AUTO;
 
