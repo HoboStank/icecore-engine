@@ -860,6 +860,8 @@ static __global__ void rms_norm_mul_rope_f32(
     }
 }
 
+bool ggml_cuda_qwen4_same_small_batch();
+
 template <typename D>
 static void rms_norm_mul_rope_cuda(
         const float * x, D * dst,
@@ -910,15 +912,20 @@ static void rms_norm_mul_rope_cuda(
         }
     };
 
+    // exact mode: with QWEN4_SAME_SMALL_BATCH=1, a 2-8 token batch takes the block size a single token
+    // takes, so each token's norm sum runs in the same order as when it is decoded alone (off: unchanged).
+    const bool one_token = (nchannels == 1 && nsamples == 1) ||
+        (ggml_cuda_qwen4_same_small_batch() && nsamples == 1 && nchannels >= 2 && nchannels <= 8);
+
     // Keep the wider launch and compile out multi-axis indexing for single-token NEOX.
-    if (is_neox && !is_mrope && nchannels == 1 && nsamples == 1 && ncols <= 8 * WARP_SIZE) {
+    if (is_neox && !is_mrope && one_token && ncols <= 8 * WARP_SIZE) {
         launch_block(std::integral_constant<int, 256>{}, std::false_type{});
     } else if (ncols <= 2 * WARP_SIZE) {
         launch_block(std::integral_constant<int, WARP_SIZE>{}, std::true_type{});
     } else if (ncols <= 4 * WARP_SIZE) {
         launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});
     } else if (ncols <= 8 * WARP_SIZE) {
-        if (nchannels == 1 && nsamples == 1) {
+        if (one_token) {
             launch_block(std::integral_constant<int, 256>{}, std::true_type{});
         } else {
             launch_block(std::integral_constant<int, 2 * WARP_SIZE>{}, std::true_type{});

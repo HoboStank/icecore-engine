@@ -2211,12 +2211,56 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
     }
 }
 
+bool ggml_cuda_qwen4_same_small_batch();  // exact mode, defined in mmvq.cu
+static constexpr int64_t QWEN4_SSB_MAX = 8;
+
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue or cuBLASLt fp8 fold),
 // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
+        return false;
+    }
+
+    // exact mode: 2 to 8 columns get, column by column, the numbers of the 1-column path
+    if (ne11 >= 2 && ne11 <= QWEN4_SSB_MAX && ne12 == 1 && ne13 == 1 && ne02 == 1 && ne03 == 1 &&
+            ggml_get_src_scale(dst, 0) == NULL && dst->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 &&
+            ggml_cuda_qwen4_same_small_batch()) {
+        const int cc_s = ggml_cuda_info().devices[ctx.device].cc;
+        const int ws_s = ggml_cuda_info().devices[ctx.device].warp_size;
+        const auto cols = [&](int64_t c0, int64_t n, ggml_tensor & s1, ggml_tensor & d) {
+            s1 = *src1;
+            s1.ne[1] = n;
+            s1.data  = (char *) src1->data + c0*src1->nb[1];
+            d = *dst;
+            d.ne[1] = n;
+            d.data  = (char *) dst->data + c0*dst->nb[1];
+            d.src[1] = &s1;
+        };
+        // quantized weights take MMVQ at 1 column; MMVQ's per-column sums do not depend on the column count up to 4
+        if (ggml_is_quantized(src0->type) && src0->buffer &&
+                ggml_backend_buffer_get_usage(src0->buffer) != GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
+                ggml_cuda_should_use_mmvq(src0->type, cc_s, 1)) {
+            for (int64_t c0 = 0; c0 < ne11; c0 += 4) {
+                ggml_tensor s1, d;
+                cols(c0, std::min<int64_t>(4, ne11 - c0), s1, d);
+                ggml_cuda_mul_mat_vec_q(ctx, src0, &s1, nullptr, &d, nullptr);
+            }
+            return false;
+        }
+        // float weights that take MMVF at 1 column: MMVF's per-column sums do not depend on the column count once
+        // its block is wider than one warp (rows longer than 2 warps)
+        if (!ggml_is_quantized(src0->type) && ne00 > 2*ws_s &&
+                ggml_cuda_should_use_mmvf(src0, src1->type, cc_s, ws_s, 1, /*mul_mat_id =*/ false)) {
+            ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst);
+            return false;
+        }
+        for (int64_t c = 0; c < ne11; ++c) {
+            ggml_tensor s1, d;
+            cols(c, 1, s1, d);
+            ggml_cuda_mul_mat(ctx, src0, &s1, &d);
+        }
         return false;
     }
 
@@ -2356,7 +2400,9 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
     if ((src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16) && dst->type == GGML_TYPE_F32) {
         // up to 24 tokens few-row MMQ is faster than MMQ, on DGX Spark also faster than MMVQ
-        const bool use_mmq_few = ggml_cuda_should_use_mmq_few(src0, src1, ids, dst, cc);
+        // (exact mode: not for 2 to 8 tokens, which stay on MMVQ and run token by token there)
+        const bool use_mmq_few = !(ggml_cuda_qwen4_same_small_batch() && ne2 <= QWEN4_SSB_MAX) &&
+            ggml_cuda_should_use_mmq_few(src0, src1, ids, dst, cc);
 
         static_assert(MMVQ_MAX_BATCH_SIZE == MMVF_MAX_BATCH_SIZE);
         if (!use_mmq_few && ne2 <= MMVQ_MAX_BATCH_SIZE) {
@@ -2887,6 +2933,30 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             ggml_cuda_op_argsort(ctx, dst);
             break;
         case GGML_OP_FLASH_ATTN_EXT:
+            // exact mode: 2 to 8 queries run one query at a time, as when each token is decoded alone
+            if (ggml_cuda_qwen4_same_small_batch() && dst->src[0]->ne[1] >= 2 && dst->src[0]->ne[1] <= QWEN4_SSB_MAX &&
+                    dst->src[0]->ne[3] == 1 && dst->ne[3] == 1 && dst->ne[2] == dst->src[0]->ne[1] && dst->src[5] == nullptr) {
+                const ggml_tensor * Q    = dst->src[0];
+                const ggml_tensor * mask = dst->src[3];
+                for (int64_t q = 0; q < Q->ne[1]; ++q) {
+                    ggml_tensor qv = *Q;
+                    qv.ne[1] = 1;
+                    qv.data  = (char *) Q->data + q*Q->nb[1];
+                    ggml_tensor mv;
+                    if (mask) {
+                        mv = *mask;
+                        mv.ne[1] = 1;
+                        mv.data  = (char *) mask->data + q*mask->nb[1];
+                    }
+                    ggml_tensor d = *dst;
+                    d.ne[2] = 1;
+                    d.data  = (char *) dst->data + q*dst->nb[2];
+                    d.src[0] = &qv;
+                    d.src[3] = mask ? &mv : nullptr;
+                    ggml_cuda_flash_attn_ext(ctx, &d);
+                }
+                break;
+            }
             ggml_cuda_flash_attn_ext(ctx, dst);
             break;
         case GGML_OP_CROSS_ENTROPY_LOSS:

@@ -1546,9 +1546,39 @@ static void mul_mat_vec_q_switch_type(
     }
 }
 
+// exact mode: QWEN4_SAME_SMALL_BATCH=1 (off by default) makes a matmul or flash attention over 2 to 8 tokens
+// give every token exactly the numbers it gets when decoded alone (the same kernel and summation order per token).
+bool ggml_cuda_qwen4_same_small_batch() {
+    static const bool on = [] {
+        const char * e = getenv("QWEN4_SAME_SMALL_BATCH");
+        return e != nullptr && atoi(e) != 0;
+    }();
+    return on;
+}
+
 void ggml_cuda_mul_mat_vec_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
         const ggml_cuda_mm_fusion_args_host * fusion) {
+    // exact mode: several tokens of a MUL_MAT_ID run the dedicated multi-token MoE kernel (one warp per token);
+    // one token runs the general kernel. Run each token alone, as when it is decoded alone.
+    if (ids && dst->ne[2] > 1 && dst->ne[2] <= MMVQ_MAX_BATCH_SIZE && ggml_cuda_qwen4_same_small_batch() &&
+            (!fusion || !fusion->shared_up)) {
+        for (int64_t t = 0; t < dst->ne[2]; ++t) {
+            ggml_tensor s1 = *src1;
+            s1.ne[2] = 1;
+            s1.data  = (char *) src1->data + t*src1->nb[2];
+            ggml_tensor id = *ids;
+            id.ne[1] = 1;
+            id.data  = (char *) ids->data + t*ids->nb[1];
+            ggml_tensor d = *dst;
+            d.ne[2] = 1;
+            d.data  = (char *) dst->data + t*dst->nb[2];
+            d.src[1] = &s1;
+            d.src[2] = &id;
+            ggml_cuda_mul_mat_vec_q(ctx, src0, &s1, &id, &d, fusion);
+        }
+        return;
+    }
     GGML_ASSERT(        src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16);
     GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
