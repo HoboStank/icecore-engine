@@ -1,145 +1,73 @@
 # icecore engine (experimental)
 
-A changed copy of [llama.cpp](https://github.com/ggml-org/llama.cpp) that runs big expert models (MoE) when they dont fit on your NVIDIA card. Made for **Qwen4-35B-A3B**.
+A changed copy of [llama.cpp](https://github.com/ggml-org/llama.cpp) for big expert models (MoE) that dont fit on your NVIDIA card. Made for **Qwen4-35B-A3B**.
 
-A model like this has 256 small "experts" in every layer and only uses 8 of them for each token. So the experts sit in your normal RAM, and the card keeps the ones you use most. llama.cpp can already do that. The difference here is that the card looks them up and fetches the missing ones **by itself**, without waiting for the processor in the middle of every token.
+The experts sit in your normal RAM, and the card keeps the ones you use most. llama.cpp can already do that. Here the card looks them up and fetches the missing ones **by itself**, without waiting for the processor in the middle of every token.
 
-**This is a test version.** I have one PC with one card, an RTX 5090. It should work on the others, but nobody has tried, and that's why I am putting it out. If you have 10 minutes, please [test it](#test-it-and-tell-me) and tell me what you get, even if it just crashes.
+**This is a test version.** Against llama.cpp's own cache it wrote 30% faster on my RTX 5090, 7% faster on a 5070 Ti and about the same on a 3080 Ti. So I need more results, good or bad.
 
-## What I measured
+## Test it in 4 steps
 
-RTX 5090, driver 610.88, Windows 11, Ryzen 7 9800X3D, 64 GB RAM, Qwen4-35B-A3B Q4_K_M. Nine answers of up to 300 tokens for the writing, and a text of 10,369 tokens for the reading:
-
-| Experts on the card | Cache | Writing, tokens/s | Reading, tokens/s | Card memory |
-|---|---|---|---|---|
-| half (128 of 256) | **this one** | **179.8** | **3,012** | 13,521 MiB |
-| half | llama.cpp's own | 138.1 | 763 | 13,690 MiB |
-| a quarter (64 of 256) | **this one** | **146.5** | **2,201** | 8,871 MiB |
-| all of them | **this one** | **200.1** | **5,110** | 22,827 MiB |
-| all of them | none needed | 219.3 | 11,798 | 23,661 MiB |
-
-The cache rows use the command of `start.cmd`. The last row has everything on the card, with a bigger context (32768) and bigger blocks for reading (`-b 4096 -ub 4096`).
-
-With a quarter I only gave llama.cpp's own cache three questions: 119 tokens/s, against 145 here on the same three.
-
-The reading gain is for long texts. With a few short questions it read a bit slower than llama.cpp's own cache, in the one run I did. So dont be surprised if your report shows that too.
-
-These are for my card, on my PC. Yours will be different, because a slower PCIe slot and slower RAM matter a lot here. The first answers after a start can also be a lot slower, because a part of the model still has to come from your disk.
-
-## Which cards
-
-| Card | State |
-|---|---|
-| RTX 5090 | tested |
-| other RTX 50 | built for, not tested yet |
-| RTX 40 | built for, not tested yet |
-| RTX 30 | built for, not tested yet |
-| RTX 20 and GTX 16 | built for, not tested yet |
-| GTX 10 and older, AMD, Intel | no |
-
-I did run the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers. But that isnt a test on a real one. It says nothing about their speed or memory.
-
-You also need:
-- A card with 8 GB or more. I made my 5090 look like an 8 GB and a 24 GB card, and what `start.cmd` picks for those fits with room to spare. But it was still a 5090.
-- 6 GB is a try. There `start.cmd` picks 16 experts, which took 5,389 MiB. It did run on my 5090 made that small, but with no room to spare, so close other programs that use the card. You can also give 8, the least possible, which took 4,769 MiB.
-- With less than 6 GB `start.cmd` says its too small, and starts nothing.
-- Windows 10 or 11, 64-bit. Linux you build yourself, see below.
-- An NVIDIA driver 580 or newer.
-- RAM: I have 64 GB. The server took 20.5 GB of it with the cache, so 32 GB might do, but nobody has tried.
-- About 38 GB of disk for the model. An SSD, because a 14 GB part of it is read from disk as needed.
-- Any 64-bit processor. The zip has a part for old ones without AVX2 too.
-
-## Start it
-
-1. Download the zip from Releases and unpack it. No CUDA or Visual Studio needed.
+1. Download the zip from [Releases](https://github.com/HoboStank/icecore-engine/releases) and unpack it. No CUDA or Visual Studio needed.
 2. Get `Qwen4-35B-A3B-Q4_K_M.gguf` (36 GB) from [ggml-org on Hugging Face](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF).
 3. Open a terminal in the unpacked folder and run:
-
-```
-start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
-```
-
-It picks a cache size for your card. Then point your chat app at `http://127.0.0.1:8080/v1`. There is no chat page in this build.
-
-Out of memory? Put a smaller number after the model file, like `start.cmd "C:\path\to\model.gguf" 32`. Windows doesnt always say it when the card is full, it can just get slow. So try a smaller number too if its a lot slower than you expected.
-
-The same thing by hand:
-
-```
-llama-server.exe -m model.gguf -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause 64 -c 16384 -np 1
-```
-
-- `--n-cpu-moe 99` keeps the experts in RAM.
-- `--load-mode none` is needed. Without it the card cant reach the experts, and you get the slower lookup on the processor. That was half the speed for me, 73 tokens/s instead of 145 with a quarter of the experts. The log tells you.
-- `--moe-cache-nopause 64` is how many experts of each layer stay on the card. More is faster and takes more card memory.
-
-If everything fits on your card, dont use the cache at all. Plain `-ngl 99` is faster.
-
-## Test it and tell me
 
 ```
 test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
 ```
 
-It starts the server three times with the same questions: with this cache, with llama.cpp's own cache at the same size, and with no cache. Then it writes `report.txt`. It only talks to your own PC and sends nothing anywhere.
+4. Read `report.txt`, then paste it into a **Test report** under [Issues](https://github.com/HoboStank/icecore-engine/issues). Issues are public.
 
-Read the report, then paste it into a **Test report** under Issues. Crashes and slow results are just as useful as good ones.
+It asks the same questions with this cache, with llama.cpp's own cache at the same size, and with no cache. It only talks to your own PC and sends nothing anywhere. Crashes and slow results are just as useful.
 
-To compare with the official build too, download it from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases), and run:
+If it says **the lookup on the card did NOT run**, you cant compare the two caches. Please send that report too, it has the reason in it.
 
-```
-powershell -ExecutionPolicy Bypass -File test.ps1 -Model "C:\path\to\model.gguf" -Official "C:\path\to\official"
-```
+## Results so far
 
-## Guessing ahead (MTP)
+Tokens per second: **this one** / llama.cpp's own cache / no cache.
 
-Qwen4 can guess the next tokens with a small helper file, and the big model checks them. It takes about 2.7 GB more card memory. Add this to the command:
+| Card | RAM, system | Experts on the card | Writing | Reading short questions |
+|---|---|---|---|---|
+| RTX 5090 (mine) | 64 GB, Windows 11 | 128 of 256 | **179.8** / 138.1 / - | - |
+| RTX 5070 Ti | 64 GB, Windows 10 | 96 | **104.8** / 98.2 / 37.3 | **125.2** / 151.7 / 86.9 |
+| RTX 3080 Ti | 64 GB, Debian | 64 | **84.4** / 83.9 / 41.9 | **121.0** / 129.2 / 113.8 |
+| RTX 3060 | 32 GB, Windows 11 | 64 | 43.6* / 43.4 / 21.9 | 70.0* / 70.8 / 58.0 |
+| RTX 2080 Ti | 32 GB, Windows 11 | 64 | 48.2* / 48.1 / 23.2 | 53.5* / 53.2 / 63.6 |
 
-```
--md mtp-Qwen4-35B-A3B-Q8_0.gguf --spec-type draft-mtp --spec-draft-n-max 2 -ngld 99 --backend-sampling
-```
+\* The lookup on the card didnt run here, so both numbers are llama.cpp's way. I dont know why yet. The 0.1.0 report hid the reason, 0.1.1 shows it.
 
-With everything on the 5090 it wrote 304 and 301 tokens/s (two runs) instead of 219. That was without the cache.
+Short questions read slower than with llama.cpp's own cache. Long texts are where it gains: 3,012 against 763 on my 5090. Nobody else has tried a long text yet.
 
-## Switching each part off
+## Which cards
 
-Leave `--moe-cache-nopause` out and the new cache is off. The rest are environment variables, so set them before you start the server:
+| Card | State |
+|---|---|
+| RTX 5090, 5070 Ti, 3080 Ti | tested |
+| RTX 3060, 2080 Ti | they run, but the lookup on the card didnt |
+| other RTX 20 to 50, GTX 16 | built for, not tested yet |
+| GTX 10 and older, AMD, Intel | no |
 
-| Set this | What it does | Normally |
-|---|---|---|
-| `QWEN4_PROMPT_STAGE=0` | turns off the faster reading of prompts, saves about 0.8 GB on the card. The words can come out a bit different | on |
-| `QWEN4_PROMPT_FILL=0` | reading a prompt no longer fills empty places in the cache | on |
-| `QWEN4_POOL_CLASS=1` | another rule for what stays in the cache. More hits, but not faster on my card. Perhaps it helps on a slow PCIe slot? | off |
-| `QWEN4_SAME_SMALL_BATCH=1` | exact mode: guessing ahead writes exactly the same text as without it. About 13% slower with guessing on | off |
+You also need:
+- 8 GB of card memory or more. [6 GB is a try](../experimental/MORE.md#card-memory).
+- An NVIDIA driver 580 or newer.
+- RAM: 64 GB worked. With 32 GB it ran twice, but only with llama.cpp's lookup.
+- About 38 GB of disk, on an SSD. The first answers can be a lot slower, because a part of the model still comes from the disk.
+- Windows 10 or 11, 64-bit. Linux you [build yourself](../experimental/MORE.md#build-it-yourself).
 
-## Known limits
-
-- With experts in RAM the words can differ a little from having everything on the card. I think that's rounding, because prompts get read in other blocks. With an earlier build I made both read one token at a time, and then all 27 answers were identical.
-- The words can also differ a little from card to card. On the same three questions, the code for RTX 20, 30 and 40 wrote other answers than the code for my 5090. They were normal answers, just not word for word the same. I havent found out why.
-- With `QWEN4_PROMPT_STAGE=0` the words can differ from processor to processor too. I saw that on my own PC, with two versions of the processor code.
-- An 8-bit context also gives slightly other words than the official build (`-ctk q8_0 -ctv q8_0`).
-- Exact mode was only checked with the Q4_K_M file and 2 guessed tokens. With 2-bit and 3-bit files it isnt exact if you guess more than 4 ahead.
-- Only Qwen4-35B-A3B is tested. Other expert models may work.
-- Several cards in one PC: not tested.
-- It is based on llama.cpp from 4 December 2026 (59b7165), so newer llama.cpp things are missing.
-
-## Build it yourself
-
-Windows, with Visual Studio 2022 and the CUDA Toolkit 13.1:
+## Start it
 
 ```
-experimental\build-windows.cmd
+start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
 ```
 
-Linux, for the card in your PC. **I havent tested this one at all**, so please tell me how it goes:
+Then point your chat app at `http://127.0.0.1:8080/v1`. There is no chat page in this build.
 
-```
-experimental/build-linux.sh
-build-icecore/bin/llama-server -m model.gguf -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause 64 -c 16384 -np 1
-```
+It picks a cache size for your card, but it doesnt see what other programs already use there. Out of memory, or a lot slower than you expected? Windows doesnt always say it when the card is full. Put a smaller number after the model file, like `start.cmd "C:\path\to\model.gguf" 32`. Same for `test.cmd`.
 
-## Credits
+If everything fits on your card, dont use this cache. Plain `-ngl 99` is faster.
 
-Nearly all of this is [llama.cpp](https://github.com/ggml-org/llama.cpp) by Georgi Gerganov and the ggml authors. Some of the speed comes from pull requests by Aman Gupta, 风起, Andrene, Miles Coviello and Pascal. The full list and the licences are in [CREDITS.md](../experimental/CREDITS.md), or `CREDITS.txt` in the zip.
+## The rest
 
-I am not a master dev, and I built my part with Claude. This isnt an official llama.cpp build, so please report problems here and not to them.
+[MORE.md](../experimental/MORE.md) (`MORE.txt` in the zip) has all my measurements, the command by hand, guessing ahead, the switches, the known limits and how to build it.
+
+Nearly all of this is llama.cpp by Georgi Gerganov and the ggml authors, with pull requests by others, see [CREDITS.md](../experimental/CREDITS.md) (`CREDITS.txt` in the zip). I am not a master dev, and I built my part with Claude. This isnt an official llama.cpp build, so please report problems here and not to them.

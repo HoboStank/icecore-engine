@@ -1,0 +1,140 @@
+# icecore engine: the rest
+
+The short version is in the [README](../.github/README.md) (`README.txt` in the zip). Here is everything else.
+
+- [What I measured](#what-i-measured)
+- [What the testers measured](#what-the-testers-measured)
+- [Card memory](#card-memory)
+- [RAM, disk and processor](#ram-disk-and-processor)
+- [The command by hand](#the-command-by-hand)
+- [Compare with the official build](#compare-with-the-official-build)
+- [Guessing ahead (MTP)](#guessing-ahead-mtp)
+- [Switching each part off](#switching-each-part-off)
+- [Known limits](#known-limits)
+- [Build it yourself](#build-it-yourself)
+
+## What I measured
+
+Qwen4-35B-A3B has 256 small "experts" in every layer and only uses 8 of them for each token. That's why it helps to keep the ones you use most on the card.
+
+RTX 5090, driver 610.88, Windows 11, Ryzen 7 9800X3D, 64 GB RAM, Qwen4-35B-A3B Q4_K_M. Nine answers of up to 300 tokens for the writing, and a text of 10,369 tokens for the reading:
+
+| Experts on the card | Cache | Writing, tokens/s | Reading, tokens/s | Card memory |
+|---|---|---|---|---|
+| half (128 of 256) | **this one** | **179.8** | **3,012** | 13,521 MiB |
+| half | llama.cpp's own | 138.1 | 763 | 13,690 MiB |
+| a quarter (64 of 256) | **this one** | **146.5** | **2,201** | 8,871 MiB |
+| all of them | **this one** | **200.1** | **5,110** | 22,827 MiB |
+| all of them | none needed | 219.3 | 11,798 | 23,661 MiB |
+
+The cache rows use the command of `start.cmd`. The last row has everything on the card, with a bigger context (32768) and bigger blocks for reading (`-b 4096 -ub 4096`).
+
+With a quarter I only gave llama.cpp's own cache three questions: 119 tokens/s, against 145 here on the same three.
+
+The reading gain is for long texts. With a few short questions it read a bit slower than llama.cpp's own cache, in the one run I did.
+
+These are for my card, on my PC. Yours will be different, because a slower PCIe slot and slower RAM matter a lot here. The first answers after a start can also be a lot slower, because a part of the model still has to come from your disk.
+
+## What the testers measured
+
+Four people have sent a report for 0.1.0, and all four got normal answers. Their numbers are in the README. They come from a few short questions, so they arent the same test as my table above. The one on Linux used their own version of the test script and a smaller context (8192).
+
+- **RTX 5070 Ti and 3080 Ti, 64 GB RAM:** the lookup on the card ran. Writing was 7% faster than llama.cpp's own cache on the 5070 Ti, and about the same on the 3080 Ti. Reading the short questions was slower on both.
+- **RTX 3060 and 2080 Ti, 32 GB RAM:** the lookup on the card didnt run, and it used llama.cpp's way on the processor. So those two reports say nothing about my part. It was still about twice as fast at writing as no cache. On the 2080 Ti reading was slower than with no cache.
+
+I dont know yet why it didnt run on those two. Both have 32 GB, but two PCs dont prove that this is the reason.
+
+## Card memory
+
+- **8 GB or more.** I made my 5090 look like an 8 GB and a 24 GB card, and what `start.cmd` picks for those fits with room to spare. But it was still a 5090.
+- **6 GB is a try.** There `start.cmd` picks 16 experts, which took 5,389 MiB. It did run on my 5090 made that small, but with no room to spare, so close other programs that use the card. You can also give 8, the least possible, which took 4,769 MiB.
+- **Less than 6 GB:** `start.cmd` and `test.cmd` say its too small, and start nothing.
+
+They pick by the size of your card, not by what is free on it. If your screen, a browser or a game already uses a few GB, give a smaller number yourself.
+
+I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers. But that isnt a test on a real one. It says nothing about their speed or memory.
+
+## RAM, disk and processor
+
+- The server took 20.5 GB of my RAM with the cache.
+- The model needs about 38 GB of disk. Use an SSD, because a 14 GB part of it is read from disk as needed.
+- Any 64-bit processor. The zip has a part for old ones without AVX2 too.
+
+## The command by hand
+
+This is what `start.cmd` runs, with the number for your card:
+
+```
+llama-server.exe -m model.gguf -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause 64 -c 16384 -np 1
+```
+
+- `--n-cpu-moe 99` keeps the experts in RAM.
+- `--load-mode none` is needed. Without it the card cant reach the experts, and you get the slower lookup on the processor. That was half the speed for me, 73 tokens/s instead of 145 with a quarter of the experts.
+- `--moe-cache-nopause 64` is how many experts of each layer stay on the card. More is faster and takes more card memory.
+
+If the lookup on the card cant run, the log says so when the server starts, and the reason is at the end of the line:
+
+```
+the lookup can not run on the GPU: ...
+```
+
+If everything fits on your card, dont use the cache at all. Plain `-ngl 99` is faster.
+
+## Compare with the official build
+
+Download it from the [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases), and run:
+
+```
+powershell -ExecutionPolicy Bypass -File test.ps1 -Model "C:\path\to\model.gguf" -Official "C:\path\to\official"
+```
+
+## Guessing ahead (MTP)
+
+Qwen4 can guess the next tokens with a small helper file, and the big model checks them. It takes about 2.7 GB more card memory. Add this to the command:
+
+```
+-md mtp-Qwen4-35B-A3B-Q8_0.gguf --spec-type draft-mtp --spec-draft-n-max 2 -ngld 99 --backend-sampling
+```
+
+With everything on the 5090 it wrote 304 and 301 tokens/s (two runs) instead of 219. That was without the cache.
+
+## Switching each part off
+
+Leave `--moe-cache-nopause` out and the new cache is off. The rest are environment variables, so set them before you start the server:
+
+| Set this | What it does | Normally |
+|---|---|---|
+| `QWEN4_PROMPT_STAGE=0` | turns off the faster reading of prompts, saves about 0.8 GB on the card. The words can come out a bit different | on |
+| `QWEN4_PROMPT_FILL=0` | reading a prompt no longer fills empty places in the cache | on |
+| `QWEN4_POOL_CLASS=1` | another rule for what stays in the cache. More hits, but not faster on my card. Perhaps it helps on a slow PCIe slot? | off |
+| `QWEN4_SAME_SMALL_BATCH=1` | exact mode: guessing ahead writes exactly the same text as without it. About 13% slower with guessing on | off |
+
+## Known limits
+
+- With experts in RAM the words can differ a little from having everything on the card. I think that's rounding, because prompts get read in other blocks. With an earlier build I made both read one token at a time, and then all 27 answers were identical.
+- The words can also differ a little from card to card. On the same three questions, the code for RTX 20, 30 and 40 wrote other answers than the code for my 5090. They were normal answers, just not word for word the same. I havent found out why.
+- With `QWEN4_PROMPT_STAGE=0` the words can differ from processor to processor too. I saw that on my own PC, with two versions of the processor code.
+- An 8-bit context also gives slightly other words than the official build (`-ctk q8_0 -ctv q8_0`).
+- Exact mode was only checked with the Q4_K_M file and 2 guessed tokens. With 2-bit and 3-bit files it isnt exact if you guess more than 4 ahead.
+- Only Qwen4-35B-A3B is tested. Other expert models may work.
+- Several cards in one PC: not tested.
+- It is based on llama.cpp from 4 December 2026 (59b7165), so newer llama.cpp things are missing.
+
+## Build it yourself
+
+Windows, with Visual Studio 2022 and the CUDA Toolkit 13.1:
+
+```
+experimental\build-windows.cmd
+```
+
+Linux, for the card in your PC:
+
+```
+experimental/build-linux.sh
+build-icecore/bin/llama-server -m model.gguf -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause 64 -c 16384 -np 1
+```
+
+I havent run the Linux one myself. One tester built it on Debian with an RTX 3080 Ti, without changing anything, and it worked. CUDA 13.0 refused their compiler, GCC 16.2. With CUDA 13.5.1 it built.
+
+`test.cmd` is only for Windows. On Linux, run the command above with and without `--moe-cache-nopause 64`, and fill in the boxes at the bottom of the **Test report** form.
