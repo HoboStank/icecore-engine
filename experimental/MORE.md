@@ -37,7 +37,7 @@ These are for my card, on my PC. Yours will be different, because a slower PCIe 
 
 ## What the testers measured
 
-Four people have sent a report for 0.1.0, and all four got normal answers. Their numbers are in the README. They come from a few short questions, so they arent the same test as my table above. The one on Linux used their own version of the test script and a smaller context (8192).
+Four people have sent a report for 0.1.0, and all four got normal answers. Their numbers are in the README. They come from a few short questions, so they arent the same test as my table above. All four used a context of 8192, as the test script does, and my table has 16384 in the cache rows. The one on Linux used their own version of the script.
 
 - **RTX 5070 Ti and 3080 Ti, 64 GB RAM:** the lookup on the card ran. Writing was 7% faster than llama.cpp's own cache on the 5070 Ti, and about the same on the 3080 Ti. Reading the short questions was slower on both.
 - **RTX 3060 and 2080 Ti, 32 GB RAM:** the lookup on the card didnt run, and it used llama.cpp's way on the processor. So those two reports say nothing about my part. It was still about twice as fast at writing as no cache. On the 2080 Ti reading was slower than with no cache.
@@ -65,7 +65,7 @@ I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers
 This is what `start.cmd` runs, with the number for your card:
 
 ```
-llama-server.exe -m model.gguf -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause 64 -c 16384 -np 1
+.\llama-server.exe -m model.gguf -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause 64 -c 16384 -np 1
 ```
 
 - `--n-cpu-moe 99` keeps the experts in RAM.

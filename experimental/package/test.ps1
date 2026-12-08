@@ -145,7 +145,7 @@ if ($Slots -le 0 -and -not $mib) {
 }
 if ($Slots -le 0 -and $mib -lt 5900) {
     Write-Host "Your card has $mib MiB. That is too small: 16 experts, the least this picks by itself, need about 5400 MiB. Nothing was started."
-    Write-Host 'To try it anyway, give the number of experts yourself. 8 is the least:  test.cmd "C:\path\to\model.gguf" 8'
+    Write-Host 'To try it anyway, give the number of experts yourself. 8 is the least:  .\test.cmd "C:\path\to\model.gguf" 8'
     exit 1
 }
 if ($Slots -le 0 -and $mib -lt 7500) { Write-Host "Your card has $mib MiB. That only just fits: it needs about 5400 MiB. Close other programs that use the card." }

@@ -1,10 +1,10 @@
 @echo off
 rem Starts the server with the expert cache.
-rem   start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf" [experts kept on the card, for each layer]
+rem   .\start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf" [experts kept on the card, for each layer]
 rem Without a number it picks one by the size of your card. Then open http://127.0.0.1:8080/health or point your chat app at http://127.0.0.1:8080/v1
 setlocal
 if "%~1"=="" (
-  echo Give the model file:  start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
+  echo Give the model file:  .\start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
   pause
   exit /b 1
 )
@@ -24,7 +24,7 @@ if not defined MIB (
 )
 if %MIB% LSS 5900 (
   echo Your card has %MIB% MiB. That is too small: 16 experts, the least this picks by itself, need about 5400 MiB. Nothing was started.
-  echo To try it anyway, give the number of experts yourself. 8 is the least:  start.cmd "C:\path\to\model.gguf" 8
+  echo To try it anyway, give the number of experts yourself. 8 is the least:  .\start.cmd "C:\path\to\model.gguf" 8
   pause
   exit /b 1
 )

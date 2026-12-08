@@ -1,9 +1,9 @@
 @echo off
 rem Measures this build on your PC and writes report.txt, ready to paste. See README.txt.
-rem   test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf" [experts kept on the card, for each layer]
+rem   .\test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf" [experts kept on the card, for each layer]
 setlocal
 if "%~1"=="" (
-  echo Give the model file:  test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
+  echo Give the model file:  .\test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
   pause
   exit /b 1
 )

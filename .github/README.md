@@ -13,7 +13,7 @@ The experts sit in your normal RAM, and the card keeps the ones you use most. ll
 3. Open a terminal in the unpacked folder and run:
 
 ```
-test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
+.\test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
 ```
 
 4. Read `report.txt`, then paste it into a **Test report** under [Issues](https://github.com/HoboStank/icecore-engine/issues). Issues are public.
@@ -57,12 +57,12 @@ You also need:
 ## Start it
 
 ```
-start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
+.\start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
 ```
 
 Then point your chat app at `http://127.0.0.1:8080/v1`. There is no chat page in this build.
 
-It picks a cache size for your card, but it doesnt see what other programs already use there. Out of memory, or a lot slower than you expected? Windows doesnt always say it when the card is full. Put a smaller number after the model file, like `start.cmd "C:\path\to\model.gguf" 32`. Same for `test.cmd`.
+It picks a cache size for your card, but it doesnt see what other programs already use there. Out of memory, or a lot slower than you expected? Windows doesnt always say it when the card is full. Put a smaller number after the model file, like `.\start.cmd "C:\path\to\model.gguf" 32`. Same for `test.cmd`.
 
 If everything fits on your card, dont use this cache. Plain `-ngl 99` is faster.
 
