@@ -557,6 +557,13 @@ static void ggml_cuda_op_gated_delta_net_impl(
 
     // exact mode: 2 to 8 tokens run one token per launch, each reading the state the previous launch
     // wrote (in place: every thread reads and writes the same state elements), as when each token is decoded alone
+    // with a prologue (PR 33868) q, k, g and beta are the raw inputs, so each launch must do the prologue too
+    if (pro) {
+        rep.eps      = pro->eps;
+        rep.qk_scale = pro->qk_scale;
+        rep.dt       = pro->dt;
+        rep.a        = pro->a;
+    }
     if (ggml_cuda_qwen4_same_small_batch() && !src_pend && !keep_rs && n_tokens >= 2 && n_tokens <= 8 && n_seqs == 1) {
         for (int64_t t = 0; t < n_tokens; ++t) {
             const float * s_t = t == 0 ? s_d : state_d;
@@ -567,7 +574,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
             } else {
                 launch_gated_delta_net<false, false, false>(q_d + t*sq2, k_d + t*sq2, v_d + t*sv2, g_d + t*sb2,
                     b_d + t*sb2, s_t, dst_d + t*S_v*H, state_d, S_v, H, 1, n_seqs, sq1, sq2, sq3, sv1, sv2, sv3,
-                    sb1, sb2, sb3, neqk1, rq3, scale, state_slot_stride, K, rep, stream);
+                    sb1, sb2, sb3, neqk1, rq3, scale, state_slot_stride, K, rep, stream, /*prologue =*/ pro != nullptr);
             }
         }
         return;
@@ -581,10 +588,6 @@ static void ggml_cuda_op_gated_delta_net_impl(
 
     if (pro) {
         GGML_ASSERT(cache && ggml_cuda_gated_delta_net_prologue_supported(ctx.device, dst, *cache));
-        rep.eps      = pro->eps;
-        rep.qk_scale = pro->qk_scale;
-        rep.dt       = pro->dt;
-        rep.a        = pro->a;
         if (src_pend) {
             launch_gated_delta_net<false, false, true>(q_d, k_d, v_d, g_d, b_d, s_d, dst_d, state_d,
                 S_v, H, n_tokens, n_seqs, sq1, sq2, sq3, sv1, sv2, sv3,
