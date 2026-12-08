@@ -6,6 +6,10 @@
 #   powershell -ExecutionPolicy Bypass -File test.ps1 -Model model.gguf [-Slots 64] [-Official C:\folder\with\the\official\llama-server]
 param([Parameter(Mandatory)][string]$Model, [int]$Slots = 0, [string]$Official = '', [int]$Port = 18080)
 $ErrorActionPreference = 'Stop'
+$version = '0.1.1'
+[Threading.Thread]::CurrentThread.CurrentCulture = [cultureinfo]::InvariantCulture         # 104.8 in every report, also on a PC that writes 104,8
+$fellback = 'the lookup can not run on the GPU|using the lookup on the CPU|MoE cache is disabled'
+$rate = 'lookup after \d+ small'
 $questions = 'Write a Python function that checks whether a text is a palindrome, and explain it.',
              'Give me a simple recipe for pumpkin soup for four people.',
              'Explain in about 200 words how a lighthouse works.'
@@ -29,6 +33,7 @@ function Write-Report([string]$now) {
     foreach ($r in $rows) {
         if ($r.ok) { $t += ('{0}: writing {1:N1} tokens/s, reading {2:N1} tokens/s, card {3:N0} MiB, RAM {4:N1} GB' -f $r.name, $r.write, $r.read, $r.card, $r.ram) }
         else { $t += "$($r.name): FAILED, $($r.why)" }
+        if ($r.note) { $t += "  $($r.note)" }
     }
     if ($now) { $t += "NOT FINISHED. The last thing it started: $now" }
     $t += '', 'Lines from the log:'
@@ -45,11 +50,11 @@ function Write-Report([string]$now) {
     $text
 }
 
-function Measure-Setting([string]$name, [string]$exe, [string[]]$more) {
+function Measure-Setting([string]$name, [string]$exe, [string[]]$more, [bool]$ours = $false) {
     Write-Host "`n$name"
     $null = Write-Report $name
     $log = Join-Path $script:dir 'test-server.log'
-    $out = [pscustomobject]@{ name = $name; ok = $false; why = ''; write = 0.0; read = 0.0; card = 'unknown'; ram = 0.0; size = 0.0; texts = @(); log = @() }
+    $out = [pscustomobject]@{ name = $name; ok = $false; why = ''; note = ''; write = 0.0; read = 0.0; card = 'unknown'; ram = 0.0; size = 0.0; texts = @(); log = @() }
     $p = $null; $files = @(); $copies = @(); $step = 'while starting'
     try {
         foreach ($try in 0..9) {                                # a port that nobody uses
@@ -103,10 +108,22 @@ function Measure-Setting([string]$name, [string]$exe, [string[]]$more) {
     try {
         if (-not $files) { throw 'no log' }
         $lines = @(Get-Content -LiteralPath $log -Encoding UTF8)
-        $out.log = @($lines | Where-Object { $_ -match 'llama_moe_cache|MoE cache|ggml_cuda_init' } | Select-Object -First 20)
-        $out.log | ForEach-Object { if ($_ -match 'MoE cache size =\s*([\d.]+) MiB') { $out.size += [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) } }
-        if (-not $out.ok) { $out.log += @('its last lines:') + @($lines | Select-Object -Last 12) }
+        $lines | ForEach-Object { if ($_ -match 'MoE cache size =\s*([\d.]+) MiB') { $out.size += [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) } }
+        # first why the lookup fell back, then what the cache says about itself, then the first and the last hit rate
+        $why = @($lines -match $fellback | Select-Object -First 4)
+        $hits = @($lines -match $rate)
+        $out.log = $why + @($lines | Where-Object { $_ -match 'llama_moe_cache|MoE cache|ggml_cuda_init|slots per layer|prompt mode' -and $_ -notmatch $fellback -and $_ -notmatch $rate } | Select-Object -First 20)
+        if ($hits) { $out.log += $hits[0] }
+        if ($hits.Count -gt 1) { $out.log += $hits[-1] }
+        if ($ours -and ($why -or $hits -match 'CPU lookup')) {
+            $reason = 'the log gave no reason'
+            foreach ($w in $why) { if ($w -match '(can not run on the GPU: |impl: (?=.*MoE cache is disabled))(.+)') { $reason = $Matches[2]; break } }
+            $out.name += ' (the lookup on the card did NOT run)'
+            $out.note = "The lookup on the card did NOT run, so these numbers don't show what it can do. Don't compare them with llama.cpp's own cache. Reason: $reason"
+        }
+        if (-not $out.ok) { $out.log += @('its last lines:') + @($lines -notmatch $rate | Select-Object -Last 12) }
     } catch { $out.log += 'there is no log' }
+    if ($out.note) { Write-Host (Hide-Private "  $($out.note)") }
     if (-not $out.ok) {
         Write-Host (Hide-Private "  FAILED, $($out.why)")
         $out.log | Select-Object -Last 13 | ForEach-Object { Write-Host (Hide-Private "  $_") }
@@ -136,14 +153,14 @@ if ($Slots -le 0) { $Slots = if ($mib -ge 31500) { 256 } elseif ($mib -ge 23500)
 
 $cpu = 'unknown'; $ram = 'unknown'; $sys = [Environment]::OSVersion.VersionString; $ver = 'unknown'
 try { $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim() } catch { }
-try { $os = Get-CimInstance Win32_OperatingSystem; $sys = "$($os.Caption) $($os.Version)"; $ram = '{0:N0} GB' -f ($os.TotalVisibleMemorySize / 1MB) } catch { }
+try { $os = Get-CimInstance Win32_OperatingSystem; $sys = "$($os.Caption) $($os.Version)"; $ram = '{0:N0} GB, {1:N0} GB free before the test' -f ($os.TotalVisibleMemorySize / 1MB), ($os.FreePhysicalMemory / 1MB) } catch { }
 try { $ver = (Get-Item -LiteralPath $exe).LastWriteTimeUtc.ToString('yyyy-MM-dd') } catch { }
-$facts = @("Card:       $(Get-Card 'name'), $mib MiB", "Driver:     $(Get-Card 'driver_version')", "PCIe:       gen $(Get-Card 'pcie.link.gen.max') x$(Get-Card 'pcie.link.width.current')",
+$facts = @("Version:    icecore-engine $version", "Card:       $(Get-Card 'name'), $mib MiB", "Driver:     $(Get-Card 'driver_version')", "PCIe:       gen $(Get-Card 'pcie.link.gen.max') x$(Get-Card 'pcie.link.width.current')",
            "Processor:  $cpu", "RAM:        $ram", "System:     $sys", "Model:      $(Split-Path $Model -Leaf)", "Build:      $ver")
 $dir = $PSScriptRoot
 $rows = @()
 
-$rows += Measure-Setting "our cache, $Slots experts a layer" $exe @('--moe-cache-nopause', "$Slots")
+$rows += Measure-Setting "our cache, $Slots experts a layer" $exe @('--moe-cache-nopause', "$Slots") $true
 $size = $rows[0].size; $same = 'the same'
 if ($size -le 0) { $size = 934 + 72.656 * $Slots; $same = 'about the same,' }       # it stopped too early to say: worked out for Qwen4-35B-A3B Q4_K_M
 $rows += Measure-Setting "llama.cpp's own cache, $same $([int]$size) MiB" $exe @('--moe-cache-mib', "$([int]$size)")
