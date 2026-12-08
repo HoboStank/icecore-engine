@@ -62,7 +62,7 @@ if ($Slots -le 0 -and $mib -lt 5900) {
     Write-Host 'To try it anyway, give the number of experts yourself. 8 is the least:  test.cmd "C:\path\to\model.gguf" 8'
     exit 1
 }
-if ($Slots -le 0 -and $mib -lt 7500) { Write-Host "Your card has $mib MiB. That is tight: it needs about 5400 MiB. Close other programs that use the card." }
+if ($Slots -le 0 -and $mib -lt 7500) { Write-Host "Your card has $mib MiB. That only just fits: it needs about 5400 MiB. Close other programs that use the card." }
 if ($Slots -le 0) { $Slots = if ($mib -ge 31500) { 256 } elseif ($mib -ge 23500) { 192 } elseif ($mib -ge 15500) { 128 } elseif ($mib -ge 11000) { 64 } elseif ($mib -ge 7500) { 32 } else { 16 } }
 $exe = Join-Path $PSScriptRoot 'llama-server.exe'
 

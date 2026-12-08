@@ -35,7 +35,7 @@ if %MIB% GEQ 15500 set "SLOTS=128"
 if %MIB% GEQ 23500 set "SLOTS=192"
 if %MIB% GEQ 31500 set "SLOTS=256"
 echo Your card has %MIB% MiB, so %SLOTS% experts of each layer stay on it. Out of memory? Give a smaller number after the model file.
-if %MIB% LSS 7500 echo That is tight: it needs about 5400 MiB. Close other programs that use the card.
+if %MIB% LSS 7500 echo That only just fits: it needs about 5400 MiB. Close other programs that use the card.
 :run
 "%~dp0llama-server.exe" -m "%~1" -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause %SLOTS% -c 16384 -np 1 --host 127.0.0.1 --port 8080
 pause
