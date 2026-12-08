@@ -494,7 +494,7 @@ struct llama_moe_cache::impl {
             }
         }
         if (groups.empty()) {
-            LLAMA_LOG_WARN("%s: no layer has all of its experts in host memory, MoE cache is disabled\n", __func__);
+            LLAMA_LOG_WARN("%s: no layer has all of its experts in host memory, MoE cache is disabled (use --n-cpu-moe to keep experts in host memory)\n", __func__);
             return;
         }
 
@@ -895,8 +895,11 @@ struct llama_moe_cache::impl {
         }
         size_t hits, misses;
         small_totals(hits, misses);
+        if (hits + misses == 0) {
+            return;
+        }
         LLAMA_LOG_WARN("llama_moe_cache: %s lookup after %zu small ubatches: hits = %zu, misses = %zu, hit rate = %.2f%%\n",
-            nopause > 0 ? "GPU" : "CPU", n_small, hits, misses, hits + misses > 0 ? 100.0*hits/(hits + misses) : 0.0);
+            nopause > 0 ? "GPU" : "CPU", n_small, hits, misses, 100.0*hits/(hits + misses));
     }
 
     // the device that caches layer il

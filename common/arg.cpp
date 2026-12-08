@@ -2783,12 +2783,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_MOE_CACHE_CPU_SHARE"));
     add_opt(common_arg(
         {"--moe-cache-nopause"}, "N",
-        "run the MoE cache lookup on the GPU with N slots per layer (least recently used out, no CPU wait inside a token); needs --moe-cache-mib > 0, which it overrides (default: 0, CPU lookup)",
+        "run the MoE cache lookup on the GPU with N slots per layer (least recently used out, no CPU wait inside a token). "
+        "for the layers of --n-cpu-moe, with --load-mode none. it sets the size of the cache, so --moe-cache-mib is not needed (default: 0, CPU lookup)",
         [](common_params & params, int value) {
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
             }
             params.moe_cache_nopause = value;
+            if (value > 0 && params.moe_cache_size == 0) {
+                params.moe_cache_size = 1024*1024; // switches the cache on, its size comes from the slots
+            }
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_NOPAUSE"));
     add_opt(common_arg(
