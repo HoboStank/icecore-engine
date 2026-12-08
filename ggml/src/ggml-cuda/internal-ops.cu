@@ -377,7 +377,7 @@ static bool ggml_cuda_qwen4_nopause_supported(const ggml_tensor * op) {
     const qwen4_nopause_layer * L = ggml_cuda_qwen4_nopause_layer(op);
     if (L == nullptr || ids == nullptr || ids->type != GGML_TYPE_I32 || op->type != GGML_TYPE_I32 ||
         !ggml_is_contiguous(ids) || !ggml_is_contiguous(op) || ggml_nelements(ids) != ggml_nelements(op) ||
-        ggml_nelements(ids) % L->n_used != 0 || L->n_used > 32 || L->n_proj < 1 || L->n_proj > QWEN4_NOPAUSE_MAX_PROJ) {
+        ggml_nelements(ids) % L->n_used != 0 || L->n_used > QWEN4_NOPAUSE_MAX_USED || L->n_proj < 1 || L->n_proj > QWEN4_NOPAUSE_MAX_PROJ) {
         return false;
     }
     // small batches go through the cache, larger ones need the prompt mode
@@ -391,7 +391,6 @@ static bool ggml_cuda_qwen4_nopause_supported(const ggml_tensor * op) {
         if (cudaPointerGetAttributes(&attr, L->host[k]) != cudaSuccess || attr.type != cudaMemoryTypeHost ||
                 attr.devicePointer != L->host[k] || L->esize[k] % 16 != 0) {
             (void) cudaGetLastError();
-            GGML_LOG_ERROR("%s: host experts %d are not pinned memory at the same device address\n", __func__, k);
             return false;
         }
     }

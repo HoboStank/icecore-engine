@@ -423,13 +423,8 @@ struct llama_moe_cache::impl {
     // views used by copy_experts
     ggml_context_ptr ctx_views;
 
-    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, int32_t nopause) :
+    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, int32_t slots_per_layer) :
             n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
-        this->nopause = std::max<int32_t>(nopause, 0);
-        if (this->nopause > 0 && this->cpu_share > 0.0f) {
-            LLAMA_LOG_WARN("%s: the GPU lookup computes no misses on the CPU, cpu_share is set to 0\n", __func__);
-            this->cpu_share = 0.0f;
-        }
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
             if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
@@ -498,12 +493,30 @@ struct llama_moe_cache::impl {
             return;
         }
 
+        if (slots_per_layer > 0) {
+            if (slots_per_layer < n_expert_used) {
+                LLAMA_LOG_WARN("%s: %d slots per layer are too few for the %d experts of one token, using %d\n", __func__, slots_per_layer, (int) n_expert_used, (int) n_expert_used);
+                slots_per_layer = n_expert_used;
+            }
+            const std::string why = np_unsupported(model, no_alloc);
+            if (why.empty()) {
+                nopause = slots_per_layer;
+                if (this->cpu_share > 0.0f) {
+                    LLAMA_LOG_WARN("%s: the GPU lookup computes no misses on the CPU, cpu_share is set to 0\n", __func__);
+                    this->cpu_share = 0.0f;
+                }
+            } else {
+                LLAMA_LOG_WARN("%s: the lookup can not run on the GPU: %s\n", __func__, why.c_str());
+                LLAMA_LOG_WARN("%s: using the lookup on the CPU with the same %d slots per layer, this is slower\n", __func__, slots_per_layer);
+            }
+        }
+
         // with misses on the CPU, the n_zero slots after the cached ones stay zero: the device computes these misses as zero
         // one extra slot at the end, CUDA MMQ can read past the last expert
         n_zero = this->cpu_share > 0.0f ? std::min<int32_t>(n_expert_used, 64) : 0;
         // prompt mode: batches too large for the slots read the cached experts from the cache and the others
         // from n_expert staging slots after the cached ones, filled by the GPU op
-        if (const char * p = getenv("QWEN4_PROMPT_STAGE"); this->nopause > 0 && p != nullptr && atoi(p) > 0) {
+        if (const char * p = getenv("QWEN4_PROMPT_STAGE"); nopause > 0 && p != nullptr && atoi(p) > 0) {
             n_stage = (int32_t) groups[0].ref[0]->ne[2];
             for (const group & g : groups) {
                 GGML_ASSERT(g.ref[0]->ne[2] == n_stage);
@@ -514,7 +527,7 @@ struct llama_moe_cache::impl {
                 LLAMA_LOG_WARN("%s: prompt fill on: prompt batches put the experts they fetch into empty slots\n", __func__);
             }
         }
-        if (const char * p = getenv("QWEN4_POOL_CLASS"); this->nopause > 0 && p != nullptr && atoi(p) > 0) {
+        if (const char * p = getenv("QWEN4_POOL_CLASS"); nopause > 0 && p != nullptr && atoi(p) > 0) {
             pool = true;
             LLAMA_LOG_WARN("%s: pooled ClassLRU on: the layers of a group share its slots\n", __func__);
         }
@@ -579,15 +592,9 @@ struct llama_moe_cache::impl {
             const int32_t n_expert  = g.ref[0]->ne[2];
             const size_t  budget    = (size_t) ((double) size*d.split/split_sum*g.host_bytes/d.host_bytes);
             const int32_t max_slots = g.layers.size()*n_expert;
-            if (nopause > 0) {
-                // each layer of the group owns nopause slots
-                if (g.n_scalar > 0 || std::any_of(g.scale_rows.begin(), g.scale_rows.end(), [](const auto & r) { return r[0] > 0 || r[1] > 0; })) {
-                    throw std::runtime_error("the GPU MoE cache lookup does not support scaled experts");
-                }
-                if (g.ref.size() > QWEN4_NOPAUSE_MAX_PROJ) {
-                    throw std::runtime_error("the GPU MoE cache lookup supports at most 4 expert tensors per layer");
-                }
-                g.n_slots = std::min<int32_t>(nopause, n_expert)*(int32_t) g.layers.size();
+            if (slots_per_layer > 0) {
+                // with the GPU lookup each layer owns its slots, with the CPU lookup the layers of the group share them
+                g.n_slots = std::min<int32_t>(slots_per_layer, n_expert)*(int32_t) g.layers.size();
             } else {
                 while (g.n_slots < max_slots && alloc_size(g, g.n_slots + 1) <= budget) {
                     g.n_slots++;
@@ -793,6 +800,52 @@ struct llama_moe_cache::impl {
                 }
             }
         }
+    }
+
+    // why the lookup can not run on the GPU for the layers of the groups, empty if it can
+    std::string np_unsupported(const llama_model & model, bool no_alloc) const {
+        for (const group & g : groups) {
+            if (g.n_scalar > 0 || std::any_of(g.scale_rows.begin(), g.scale_rows.end(), [](const auto & r) { return r[0] > 0 || r[1] > 0; })) {
+                return "the experts of this model have scales";
+            }
+            if (g.ref.size() > QWEN4_NOPAUSE_MAX_PROJ) {
+                return "the layers of this model have too many expert tensors";
+            }
+            if (n_expert_used > QWEN4_NOPAUSE_MAX_USED) {
+                return "this model uses too many experts per token";
+            }
+            if (std::any_of(g.ref.begin(), g.ref.end(), [](const ggml_tensor * t) { return t->nb[2] % 16 != 0; })) {
+                return "the size of an expert is not a multiple of 16 bytes";
+            }
+            if (no_alloc) {
+                continue; // only the memory is measured, the experts have no address yet
+            }
+            // ask the device with the real addresses of the experts of each layer
+            for (int32_t il : g.layers) {
+                const auto experts = llama_moe_cache_layer_experts(model.layers[il]);
+                qwen4_nopause_layer L = {};
+                L.n_expert = (int32_t) g.ref[0]->ne[2];
+                L.n_used   = n_expert_used;
+                L.cap      = QWEN4_NOPAUSE_MAX_IDS;
+                L.stage0   = -1;
+                L.n_proj   = (int32_t) experts.size();
+                for (int32_t ip = 0; ip < L.n_proj; ++ip) {
+                    L.host[ip]  = experts[ip]->data;
+                    L.esize[ip] = experts[ip]->nb[2];
+                }
+                ggml_init_params params = { 2*ggml_tensor_overhead(), nullptr, true };
+                ggml_context_ptr ctx(ggml_init(params));
+                ggml_tensor * sel = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, n_expert_used);
+                ggml_tensor * op  = ggml_custom_4d(ctx.get(), GGML_TYPE_I32, n_expert_used, 1, 1, 1, &sel, 1, nullptr, 1, (void *) QWEN4_NOPAUSE_OP_ID);
+                const qwen4_nopause_layer * desc = &L;
+                memcpy(&op->op_params[GGML_INTERNAL_OP_PARAMS], &desc, sizeof(desc));
+                if (!ggml_backend_supports_op(devices[g.id].backend, op)) {
+                    return "the GPU can not read the experts of layer " + std::to_string(il) + " in RAM by itself. they must be in pinned memory: "
+                        "start with --load-mode none, and check that enough RAM is free";
+                }
+            }
+        }
+        return "";
     }
 
     // the device state of the GPU lookup of group ig: per layer where[n_expert], owner[cap], last[cap], tick, miss list,
@@ -1240,7 +1293,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
         const qwen4_nopause_layer * desc = &pimpl->np[il];
         memcpy(&slots->op_params[GGML_INTERNAL_OP_PARAMS], &desc, sizeof(desc));
         if (!ggml_backend_supports_op(pimpl->backend(il), slots)) {
-            GGML_ABORT("the GPU MoE cache lookup of layer %d is not supported by its device", il);
+            return {}; // this batch reads the host experts
         }
         ggml_backend_sched_set_tensor_backend(g.sched, slots, pimpl->backend(il));
         g.cb(slots, "ffn_moe_slots", il);

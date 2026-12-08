@@ -9,6 +9,7 @@
 #define QWEN4_NOPAUSE_OP_ID    "qwen4_moe_nopause"
 #define QWEN4_NOPAUSE_MAX_PROJ 4
 #define QWEN4_NOPAUSE_MAX_IDS  64
+#define QWEN4_NOPAUSE_MAX_USED 32 // experts per token
 #define QWEN4_NOPAUSE_MAX_EXPERT 512 // prompt mode marks the needed experts of a layer in shared memory
 
 struct qwen4_nopause_layer {
