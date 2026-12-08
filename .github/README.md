@@ -40,7 +40,9 @@ These are for my card, on my PC. Yours will be different, because a slower PCIe 
 I did run the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers. But that isnt a test on a real one. It says nothing about their speed or memory.
 
 You also need:
-- A card with 6 GB or more, and 6 GB is tight. The smallest setting `start.cmd` picks is 16 experts, and that took 5,389 MiB on my card. 8 is the least you can give, that took 4,769. With less than 6 GB `start.cmd` tells you, and starts nothing. I made my 5090 look like an 8 GB and a 24 GB card, and what `start.cmd` picks for those did fit. But it was still a 5090.
+- A card with 8 GB or more. I made my 5090 look like an 8 GB and a 24 GB card, and what `start.cmd` picks for those fits with room to spare. But it was still a 5090.
+- 6 GB is a try. There `start.cmd` picks 16 experts, which took 5,389 MiB. It did run on my 5090 made that small, but with no room to spare, so close other programs that use the card. You can also give 8, the least possible, which took 4,769 MiB.
+- With less than 6 GB `start.cmd` says its too small, and starts nothing.
 - Windows 10 or 11, 64-bit. Linux you build yourself, see below.
 - An NVIDIA driver 580 or newer.
 - RAM: I have 64 GB. The server took 20.5 GB of it with the cache, so 32 GB might do, but nobody has tried.
