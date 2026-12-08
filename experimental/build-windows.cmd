@@ -21,7 +21,9 @@ if not exist "%CUDA_PATH%\bin\nvcc.exe" (
   exit /b 1
 )
 set "VSDIR="
-for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+rem vswhere by its name only: cmd takes the outer quotes off a command that starts with a quote
+set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
+for /f "usebackq delims=" %%i in (`vswhere.exe -latest -version "[17.0,18.0)" -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
 if not defined VSDIR (
   echo Visual Studio 2022 with the C++ tools was not found.
   exit /b 1
