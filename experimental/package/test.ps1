@@ -1,62 +1,131 @@
 # Starts the server three times with the same questions, and writes report.txt next to this file:
 #   1. our cache, lookup on the card    2. llama.cpp's own cache with the same memory    3. no cache, experts on the processor
-# It uses this PC only (127.0.0.1) and sends nothing anywhere. The report holds no names and no folders.
+# If one of them crashes, the report says so and the next one still runs. The report is written again after each step, so there is one even if the PC stops.
+# It uses this PC only (127.0.0.1) and sends nothing anywhere. Names and folders are taken out of the report.
+# Ends with 0: all measured, 2: something failed, see the report, 1: nothing was measured, no report.
 #   powershell -ExecutionPolicy Bypass -File test.ps1 -Model model.gguf [-Slots 64] [-Official C:\folder\with\the\official\llama-server]
 param([Parameter(Mandatory)][string]$Model, [int]$Slots = 0, [string]$Official = '', [int]$Port = 18080)
 $ErrorActionPreference = 'Stop'
-$url = "http://127.0.0.1:$Port"
 $questions = 'Write a Python function that checks whether a text is a palindrome, and explain it.',
              'Give me a simple recipe for pumpkin soup for four people.',
              'Explain in about 200 words how a lighthouse works.'
 
-function Get-Card([string]$what) { (& nvidia-smi "--query-gpu=$what" '--format=csv,noheader,nounits' | Select-Object -First 1).Trim() }
+function Get-Card([string]$what) {
+    try { $x = @(& nvidia-smi "--query-gpu=$what" '--format=csv,noheader,nounits'); if ($LASTEXITCODE -eq 0 -and $x) { return "$($x[0])".Trim() } } catch { }
+    'unknown'
+}
+
+# takes names and folders out, however a log spells them
+function Hide-Private([string]$text) {
+    $paths = $Model, (Split-Path $Model), $Official, $PSScriptRoot, $script:dir, $env:TEMP, $env:USERPROFILE | Where-Object { $_ -and $_.Length -gt 2 } | Sort-Object Length -Descending
+    foreach ($p in $paths) { foreach ($v in $p, $p.Replace('\', '/'), $p.Replace('\', '\\')) { $text = [regex]::Replace($text, [regex]::Escape($v), '...', 'IgnoreCase') } }
+    $text = [regex]::Replace($text, '[a-z]:[\\/]+users[\\/]+[^\\/''"\r\n]+', '...', 'IgnoreCase')
+    foreach ($n in $env:USERNAME, $env:COMPUTERNAME) { if ($n -and $n.Length -gt 2) { $text = $text.Replace($n, '...') } }
+    $text
+}
+
+function Write-Report([string]$now) {
+    $t = $facts + ''
+    foreach ($r in $rows) {
+        if ($r.ok) { $t += ('{0}: writing {1:N1} tokens/s, reading {2:N1} tokens/s, card {3:N0} MiB, RAM {4:N1} GB' -f $r.name, $r.write, $r.read, $r.card, $r.ram) }
+        else { $t += "$($r.name): FAILED, $($r.why)" }
+    }
+    if ($now) { $t += "NOT FINISHED. The last thing it started: $now" }
+    $t += '', 'Lines from the log:'
+    foreach ($r in $rows) { $t += "[$($r.name)]"; $t += $r.log }
+    $good = @($rows | Where-Object ok)
+    if ($good) { $t += '', "First answer with $($good[0].name). Does it make sense?", $good[0].texts[0] }
+    $text = Hide-Private ($t -join "`r`n")
+    try { [IO.File]::WriteAllText((Join-Path $script:dir 'report.txt'), $text) }
+    catch {                                                     # this folder can't be written to
+        $script:dir = Join-Path $env:TEMP 'icecore-engine-test'
+        $null = [IO.Directory]::CreateDirectory($script:dir)
+        [IO.File]::WriteAllText((Join-Path $script:dir 'report.txt'), $text)
+    }
+    $text
+}
 
 function Measure-Setting([string]$name, [string]$exe, [string[]]$more) {
     Write-Host "`n$name"
-    try { $null = Invoke-RestMethod "$url/health" -TimeoutSec 2; throw "Something already answers on port $Port. Stop it, or give another -Port." }
-    catch { if ("$_" -like 'Something already*') { throw } }
-    $log = Join-Path $PSScriptRoot 'test-server.log'
-    $before = [int](Get-Card 'memory.used')
-    $all = @('-m', "`"$Model`"", '-ngl', '99', '--n-cpu-moe', '99', '--load-mode', 'none', '-c', '8192', '-np', '1', '--host', '127.0.0.1', '--port', "$Port") + $more
-    $p = Start-Process $exe $all -PassThru -WindowStyle Hidden -RedirectStandardError $log -RedirectStandardOutput "$log.out"
-    $null = $p.Handle                                           # keeps the exit code readable
+    $null = Write-Report $name
+    $log = Join-Path $script:dir 'test-server.log'
+    $out = [pscustomobject]@{ name = $name; ok = $false; why = ''; write = 0.0; read = 0.0; card = 'unknown'; ram = 0.0; size = 0.0; texts = @(); log = @() }
+    $p = $null; $files = @(); $copies = @(); $step = 'while starting'
     try {
+        foreach ($try in 0..9) {                                # a port that nobody uses
+            $l = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), $Port
+            $l.ExclusiveAddressUse = $true
+            try { $l.Start(); break } catch { $Port += 1000 } finally { $l.Stop() }
+        }
+        $url = "http://127.0.0.1:$Port"
+        $before = (Get-Card 'memory.used') -as [int]
+        $all = @('-m', "`"$Model`"", '-ngl', '99', '--n-cpu-moe', '99', '--load-mode', 'none', '-c', '8192', '-np', '1', '--host', '127.0.0.1', '--port', "$Port") + $more
+        $start = New-Object Diagnostics.ProcessStartInfo $exe, ($all -join ' ')         # not Start-Process: it fails in a folder with [ ] in its name
+        $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.RedirectStandardError = $true; $start.RedirectStandardOutput = $true
+        $files = foreach ($f in $log, "$log.out") { New-Object IO.FileStream $f, 'Create', 'Write', 'Read', 1 }
+        $p = [Diagnostics.Process]::Start($start)
+        $copies = $p.StandardError.BaseStream.CopyToAsync($files[0]), $p.StandardOutput.BaseStream.CopyToAsync($files[1])
+        $step = 'while loading'
         $t0 = Get-Date
         while ($true) {
             Start-Sleep 1
-            if ($p.HasExited) {
-                Write-Host '  it stopped. Its last lines:'
-                $last = Get-Content $log -Tail 12
-                $last | ForEach-Object { Write-Host "  $_" }
-                return [pscustomobject]@{ name = $name; ok = $false; why = "stopped with $($p.ExitCode)"; log = $last }
-            }
+            if ($p.HasExited) { throw 'the server stopped' }
             try { if ((Invoke-RestMethod "$url/health" -TimeoutSec 2).status -eq 'ok') { break } } catch { }
-            if (((Get-Date) - $t0).TotalMinutes -gt 15) { return [pscustomobject]@{ name = $name; ok = $false; why = 'not ready after 15 minutes'; log = @(Get-Content $log -Tail 12) } }
+            if (((Get-Date) - $t0).TotalMinutes -gt 15) { throw 'not ready after 15 minutes' }
         }
         Write-Host ('  loaded in {0:N0} s' -f ((Get-Date) - $t0).TotalSeconds)
-        $n = 0; $ms = 0.0; $rn = 0; $rms = 0.0; $texts = @()
+        $n = 0; $ms = 0.0; $rn = 0; $rms = 0.0; $i = 0
         foreach ($round in 0..2) {
             foreach ($q in $questions) {
+                $i++; $step = "in answer $i of 9"
                 $body = @{ messages = @(@{ role = 'user'; content = $q }); temperature = 0; max_tokens = 300; cache_prompt = $false; chat_template_kwargs = @{ enable_thinking = $false } } | ConvertTo-Json -Depth 5
                 $r = Invoke-RestMethod "$url/v1/chat/completions" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 1800
-                if ($round -eq 0) { $texts += $r.choices[0].message.content; continue }        # the first round warms up
+                if ($round -eq 0) { $out.texts += $r.choices[0].message.content; continue }        # the first round warms up
                 $n += $r.timings.predicted_n; $ms += $r.timings.predicted_ms; $rn += $r.timings.prompt_n; $rms += $r.timings.prompt_ms
             }
         }
-        $used = [int](Get-Card 'memory.used') - $before
+        $step = 'after the last answer'
+        $out.write = 1000 * $n / $ms; $out.read = 1000 * $rn / $rms
+        $after = (Get-Card 'memory.used') -as [int]
+        if ($null -ne $before -and $null -ne $after) { $out.card = $after - $before }
         $p.Refresh()
-        $out = [pscustomobject]@{ name = $name; ok = $true; write = 1000 * $n / $ms; read = 1000 * $rn / $rms; card = $used; ram = $p.WorkingSet64 / 1GB; texts = $texts
-                                  log = @(Select-String $log -Pattern 'llama_moe_cache|MoE cache|ggml_cuda_init' | ForEach-Object { $_.Line } | Select-Object -First 20) }
+        $out.ram = $p.WorkingSet64 / 1GB
+        $out.ok = $true
         Write-Host ('  writing {0:N1} tokens/s, card memory {1:N0} MiB' -f $out.write, $out.card)
-        return $out
+    } catch {
+        $out.why = "$step`: $($_.Exception.Message)"
+        try { if ($p -and $p.WaitForExit(5000)) { $out.why = 'the server stopped {0}, with {1} (0x{1:X8})' -f $step, $p.ExitCode } } catch { }
     } finally {
-        if (-not $p.HasExited) { Stop-Process -InputObject $p -Force; $p.WaitForExit() }
+        try { if ($p -and -not $p.HasExited) { Stop-Process -InputObject $p -Force; $null = $p.WaitForExit(60000) } } catch { }
+        foreach ($c in $copies) { try { $null = $c.Wait(5000) } catch { } }
+        foreach ($f in $files) { $f.Dispose() }
     }
+    try {
+        if (-not $files) { throw 'no log' }
+        $lines = @(Get-Content -LiteralPath $log -Encoding UTF8)
+        $out.log = @($lines | Where-Object { $_ -match 'llama_moe_cache|MoE cache|ggml_cuda_init' } | Select-Object -First 20)
+        $out.log | ForEach-Object { if ($_ -match 'MoE cache size =\s*([\d.]+) MiB') { $out.size += [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) } }
+        if (-not $out.ok) { $out.log += @('its last lines:') + @($lines | Select-Object -Last 12) }
+    } catch { $out.log += 'there is no log' }
+    if (-not $out.ok) {
+        Write-Host (Hide-Private "  FAILED, $($out.why)")
+        $out.log | Select-Object -Last 13 | ForEach-Object { Write-Host (Hide-Private "  $_") }
+    }
+    $out
 }
 
-if (-not (Test-Path -LiteralPath $Model)) { throw 'There is no such model file.' }
+if (-not (Test-Path -LiteralPath $Model)) { Write-Host 'There is no such model file.'; exit 1 }
 $Model = (Resolve-Path -LiteralPath $Model).ProviderPath
-$mib = [int](Get-Card 'memory.total')
+$exe = Join-Path $PSScriptRoot 'llama-server.exe'
+if (Get-Process llama-server -ErrorAction Ignore | Where-Object { $_.Path -eq $exe }) {
+    Write-Host 'The llama-server.exe from this folder still runs, from start.cmd or an earlier test. Close it first (Task Manager, Details). Nothing was started.'
+    exit 1
+}
+$mib = (Get-Card 'memory.total') -as [int]
+if ($Slots -le 0 -and -not $mib) {
+    Write-Host 'No NVIDIA card was found: nvidia-smi gave no answer. Is the NVIDIA driver installed? Nothing was started.'
+    exit 1
+}
 if ($Slots -le 0 -and $mib -lt 5900) {
     Write-Host "Your card has $mib MiB. That is too small: 16 experts, the least this picks by itself, need about 5400 MiB. Nothing was started."
     Write-Host 'To try it anyway, give the number of experts yourself. 8 is the least:  test.cmd "C:\path\to\model.gguf" 8'
@@ -64,34 +133,26 @@ if ($Slots -le 0 -and $mib -lt 5900) {
 }
 if ($Slots -le 0 -and $mib -lt 7500) { Write-Host "Your card has $mib MiB. That only just fits: it needs about 5400 MiB. Close other programs that use the card." }
 if ($Slots -le 0) { $Slots = if ($mib -ge 31500) { 256 } elseif ($mib -ge 23500) { 192 } elseif ($mib -ge 15500) { 128 } elseif ($mib -ge 11000) { 64 } elseif ($mib -ge 7500) { 32 } else { 16 } }
-$exe = Join-Path $PSScriptRoot 'llama-server.exe'
 
-$rows = @(Measure-Setting "our cache, $Slots experts a layer" $exe @('--moe-cache-nopause', "$Slots"))
-$size = 0
-$rows[0].log | ForEach-Object { if ($_ -match 'MoE cache size =\s*([\d.]+) MiB') { $size += [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) } }
-if ($size -gt 0) {
-    $rows += Measure-Setting "llama.cpp's own cache, the same $([int]$size) MiB" $exe @('--moe-cache-mib', "$([int]$size)")
-    if ($Official) { $rows += Measure-Setting "the official build with its own cache, $([int]$size) MiB" (Join-Path $Official 'llama-server.exe') @('--moe-cache-mib', "$([int]$size)") }
-}
+$cpu = 'unknown'; $ram = 'unknown'; $sys = [Environment]::OSVersion.VersionString; $ver = 'unknown'
+try { $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim() } catch { }
+try { $os = Get-CimInstance Win32_OperatingSystem; $sys = "$($os.Caption) $($os.Version)"; $ram = '{0:N0} GB' -f ($os.TotalVisibleMemorySize / 1MB) } catch { }
+try { $ver = (Get-Item -LiteralPath $exe).LastWriteTimeUtc.ToString('yyyy-MM-dd') } catch { }
+$facts = @("Card:       $(Get-Card 'name'), $mib MiB", "Driver:     $(Get-Card 'driver_version')", "PCIe:       gen $(Get-Card 'pcie.link.gen.max') x$(Get-Card 'pcie.link.width.current')",
+           "Processor:  $cpu", "RAM:        $ram", "System:     $sys", "Model:      $(Split-Path $Model -Leaf)", "Build:      $ver")
+$dir = $PSScriptRoot
+$rows = @()
+
+$rows += Measure-Setting "our cache, $Slots experts a layer" $exe @('--moe-cache-nopause', "$Slots")
+$size = $rows[0].size; $same = 'the same'
+if ($size -le 0) { $size = 934 + 72.656 * $Slots; $same = 'about the same,' }       # it stopped too early to say: worked out for Qwen4-35B-A3B Q4_K_M
+$rows += Measure-Setting "llama.cpp's own cache, $same $([int]$size) MiB" $exe @('--moe-cache-mib', "$([int]$size)")
+if ($Official) { $rows += Measure-Setting "the official build with its own cache, $([int]$size) MiB" (Join-Path $Official 'llama-server.exe') @('--moe-cache-mib', "$([int]$size)") }
 $rows += Measure-Setting 'no cache, experts on the processor' $exe @()
 
-$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-$os = Get-CimInstance Win32_OperatingSystem
-$ver = (Get-Item $exe).LastWriteTimeUtc.ToString('yyyy-MM-dd')
-$t = @("Card:       $(Get-Card 'name'), $mib MiB", "Driver:     $(Get-Card 'driver_version')", "PCIe:       gen $(Get-Card 'pcie.link.gen.max') x$(Get-Card 'pcie.link.width.current')",
-       "Processor:  $($cpu.Name.Trim())", ('RAM:        {0:N0} GB' -f ($os.TotalVisibleMemorySize / 1MB)), "System:     $($os.Caption) $($os.Version)",
-       "Model:      $(Split-Path $Model -Leaf)", "Build:      $ver", '')
-foreach ($r in $rows) {
-    if ($r.ok) { $t += ('{0}: writing {1:N1} tokens/s, reading {2:N1} tokens/s, card {3:N0} MiB, RAM {4:N1} GB' -f $r.name, $r.write, $r.read, $r.card, $r.ram) }
-    else { $t += "$($r.name): FAILED, $($r.why)" }
-}
-$t += '', 'Lines from the log:'
-foreach ($r in $rows) { $t += "[$($r.name)]"; $t += $r.log }
-$good = @($rows | Where-Object ok)
-if ($good) { $t += '', "First answer with $($good[0].name). Does it make sense?", $good[0].texts[0] }
-$report = $t -join "`r`n"
-foreach ($private in $Model, (Split-Path $Model), $PSScriptRoot, $env:USERPROFILE, $env:USERNAME, $env:COMPUTERNAME) {
-    if ($private -and $private.Length -gt 2) { $report = $report.Replace($private, '...') }
-}
-[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'report.txt'), $report)
-Write-Host "`n$report`n`nThis is in report.txt. Read it through, then paste it into the test report form."
+$report = Write-Report ''
+Write-Host "`n$report`n"
+$bad = @($rows | Where-Object { -not $_.ok }).Count
+if ($bad) { Write-Host "$bad of $($rows.Count) failed. Please send the report anyway, that is what this test is for." }
+Write-Host "This is in $(if ($dir -eq $PSScriptRoot) { 'report.txt' } else { Join-Path $dir 'report.txt' }). Read it through, then paste it into the test report form."
+exit $(if ($bad) { 2 } else { 0 })
