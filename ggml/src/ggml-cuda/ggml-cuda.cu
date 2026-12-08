@@ -2238,13 +2238,17 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
             d.data  = (char *) dst->data + c0*dst->nb[1];
             d.src[1] = &s1;
         };
-        // quantized weights take MMVQ at 1 column; MMVQ's per-column sums do not depend on the column count up to 4
+        // quantized weights take MMVQ at 1 column; MMVQ's per-column sums do not depend on the column count up to 4 where
+        // calc_nwarps (mmvq.cu) gives 1 to 4 columns the same warps: not on Turing, and not sure on GB10 and Orin
+        const bool same_warps = GGML_CUDA_CC_IS_NVIDIA(cc_s) && cc_s >= GGML_CUDA_CC_AMPERE && cc_s != GGML_CUDA_CC_ORIN && cc_s != GGML_CUDA_CC_GB10 &&
+            ggml_cuda_highest_compiled_arch(cc_s) >= GGML_CUDA_CC_AMPERE;
+        const int64_t step = same_warps ? 4 : 1;
         if (ggml_is_quantized(src0->type) && src0->buffer &&
                 ggml_backend_buffer_get_usage(src0->buffer) != GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
                 ggml_cuda_should_use_mmvq(src0->type, cc_s, 1)) {
-            for (int64_t c0 = 0; c0 < ne11; c0 += 4) {
+            for (int64_t c0 = 0; c0 < ne11; c0 += step) {
                 ggml_tensor s1, d;
-                cols(c0, std::min<int64_t>(4, ne11 - c0), s1, d);
+                cols(c0, std::min<int64_t>(step, ne11 - c0), s1, d);
                 ggml_cuda_mul_mat_vec_q(ctx, src0, &s1, nullptr, &d, nullptr);
             }
             return false;
