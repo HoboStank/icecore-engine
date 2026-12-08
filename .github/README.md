@@ -10,11 +10,13 @@ A model like this has 256 small "experts" in every layer and only uses 8 of them
 
 RTX 5090, Windows 11, Qwen4-35B-A3B Q4_K_M, 9 chats, two runs each:
 
-| Experts on the card | This build | llama.cpp's own cache, same card memory | Card memory |
+| Experts on the card | Cache | Writing, tokens/s | Card memory |
 |---|---|---|---|
-| half (128 of 256) | **170 tokens/s** | 130 tokens/s | 13.3 GB |
-| a quarter (64 of 256) | **134 to 137 tokens/s** | 109 to 110 tokens/s | 8.6 GB |
-| all of them, no cache needed | | 189 to 194 tokens/s | 22.3 GB |
+| half (128 of 256) | **this one** | **170 and 170** | 13,271 MiB |
+| half | llama.cpp's own | 130 and 131 | 13,283 MiB |
+| a quarter (64 of 256) | **this one** | **134 and 137** | 8,621 MiB |
+| a quarter | llama.cpp's own | 109 and 110 | 8,633 MiB |
+| all of them | none needed | 189 and 194 | 22,250 MiB |
 
 These are for my card, on my PC. Yours will be different, because a slower PCIe slot and slower RAM matter a lot here.
 
@@ -101,8 +103,8 @@ Leave `--moe-cache-nopause` out and the new cache is off. The rest are environme
 
 ## Known limits
 
-- With experts in RAM the words can differ a little from having everything on the card. Prompts get read in other block sizes, and that changes the rounding. It isnt worse, just not letter for letter the same.
-- The same goes for an 8-bit context (`-ctk q8_0 -ctv q8_0`).
+- With experts in RAM the words can differ a little from having everything on the card. Prompts get read in other block sizes, and that changes the rounding. When I made both read one token at a time, the words were identical.
+- An 8-bit context also gives slightly other words than the official build (`-ctk q8_0 -ctv q8_0`).
 - Exact mode was only checked with the Q4_K_M file and 2 guessed tokens. With 2-bit and 3-bit files it isnt exact if you guess more than 4 ahead.
 - Only Qwen4-35B-A3B is tested. Other expert models may work.
 - Several cards in one PC: not tested.
