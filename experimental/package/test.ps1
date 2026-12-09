@@ -6,10 +6,12 @@
 #   powershell -ExecutionPolicy Bypass -File test.ps1 -Model model.gguf [-Slots 64] [-Official C:\folder\with\the\official\llama-server]
 param([Parameter(Mandatory)][string]$Model, [int]$Slots = 0, [string]$Official = '', [int]$Port = 18080)
 $ErrorActionPreference = 'Stop'
-$version = '0.1.1'
+$version = '0.1.2'
 [Threading.Thread]::CurrentThread.CurrentCulture = [cultureinfo]::InvariantCulture         # 104.8 in every report, also on a PC that writes 104,8
 $fellback = 'the lookup can not run on the GPU|using the lookup on the CPU|MoE cache is disabled'
 $rate = 'lookup after \d+ small'
+$partly = 'the lookup runs on the GPU for \d+ of \d+ layers|the CPU lookup uses the same'      # since 0.1.2: only part of the experts could be pinned
+$pinned = 'could not pin [\d.]+ MiB of RAM'
 $questions = 'Write a Python function that checks whether a text is a palindrome, and explain it.',
              'Give me a simple recipe for pumpkin soup for four people.',
              'Explain in about 200 words how a lighthouse works.'
@@ -111,8 +113,11 @@ function Measure-Setting([string]$name, [string]$exe, [string[]]$more, [bool]$ou
         $lines | ForEach-Object { if ($_ -match 'MoE cache size =\s*([\d.]+) MiB') { $out.size += [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture) } }
         # first why the lookup fell back, then what the cache says about itself, then the first and the last hit rate
         $why = @($lines -match $fellback | Select-Object -First 4)
+        $part = @($lines -match $partly | Select-Object -First 2)
+        $pins = @($lines -match $pinned)
         $hits = @($lines -match $rate)
-        $out.log = $why + @($lines | Where-Object { $_ -match 'llama_moe_cache|MoE cache|ggml_cuda_init|slots per layer|prompt mode' -and $_ -notmatch $fellback -and $_ -notmatch $rate } | Select-Object -First 20)
+        $out.log = $why + $part + @($pins | Select-Object -First 1) + @($pins | Select-Object -Skip 1 | Select-Object -Last 1)
+        $out.log += @($lines | Where-Object { $_ -match 'llama_moe_cache|MoE cache|ggml_cuda_init|slots per layer|prompt mode' -and $_ -notmatch $fellback -and $_ -notmatch $partly -and $_ -notmatch $rate } | Select-Object -First 20)
         if ($hits) { $out.log += $hits[0] }
         if ($hits.Count -gt 1) { $out.log += $hits[-1] }
         if ($ours -and ($why -or $hits -match 'CPU lookup')) {
@@ -120,6 +125,9 @@ function Measure-Setting([string]$name, [string]$exe, [string[]]$more, [bool]$ou
             foreach ($w in $why) { if ($w -match '(can not run on the GPU: |impl: (?=.*MoE cache is disabled))(.+)') { $reason = $Matches[2]; break } }
             $out.name += ' (the lookup on the card did NOT run)'
             $out.note = "The lookup on the card did NOT run, so these numbers don't show what it can do. Don't compare them with llama.cpp's own cache. Reason: $reason"
+        } elseif ($ours -and $part -and $part[0] -match 'runs on the GPU for (\d+) of (\d+) layers, on the CPU for (\d+)') {
+            $out.name += " (the lookup on the card ran for $($Matches[1]) of $($Matches[2]) layers)"
+            $out.note = "Only part of the experts could be locked (pinned) in RAM, so the lookup on the card ran for $($Matches[1]) of $($Matches[2]) layers. The other $($Matches[3]) used the slower lookup on the processor, so these numbers are lower than what the card's lookup can do."
         }
         if (-not $out.ok) { $out.log += @('its last lines:') + @($lines -notmatch $rate | Select-Object -Last 12) }
     } catch { $out.log += 'there is no log' }
