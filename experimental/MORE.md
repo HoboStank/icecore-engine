@@ -42,7 +42,9 @@ Four people have sent a report for 0.1.0, and all four got normal answers. Their
 - **RTX 5070 Ti and 3080 Ti, 64 GB RAM:** the lookup on the card ran. Writing was 7% faster than llama.cpp's own cache on the 5070 Ti, and about the same on the 3080 Ti. Reading the short questions was slower on both.
 - **RTX 3060 and 2080 Ti, 32 GB RAM:** the lookup on the card didnt run, and it used llama.cpp's way on the processor. So those two reports say nothing about my part. It was still about twice as fast at writing as no cache. On the 2080 Ti reading was slower than with no cache.
 
-I dont know yet why it didnt run on those two. Both have 32 GB, but two PCs dont prove that this is the reason.
+A 0.1.1 report from the 3060 then showed why it didnt run there: only part of the experts could be locked (pinned) in RAM, and then the lookup on the card switched off for all layers. Why only part could be locked there, I dont know. On my PC I made the same thing happen with a test switch, and got the same line in the log.
+
+0.1.2 keeps the lookup on the card for the layers that are locked, and uses the slower lookup on the processor for the rest. That is built for 32 GB, not tested yet on a 32 GB PC.
 
 ## Card memory
 
@@ -57,6 +59,7 @@ I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers
 ## RAM, disk and processor
 
 - The server took 20.5 GB of my RAM with the cache.
+- With 32 GB it ran twice, but only with llama.cpp's lookup. [What the testers measured](#what-the-testers-measured) says why, and what 0.1.2 changes.
 - The model needs about 38 GB of disk. Use an SSD, because a 14 GB part of it is read from disk as needed.
 - Any 64-bit processor. The zip has a part for old ones without AVX2 too.
 
@@ -77,6 +80,14 @@ If the lookup on the card cant run, the log says so when the server starts, and 
 ```
 the lookup can not run on the GPU: ...
 ```
+
+If only part of the experts could be locked (pinned) in RAM, 0.1.2 keeps the lookup on the card for those layers. The log and the report then say:
+
+```
+the lookup runs on the GPU for ... of 40 layers, on the CPU for ... (layers ...): ...
+```
+
+The other layers use the slower lookup on the processor. Closing other programs to free RAM can help.
 
 If everything fits on your card, dont use the cache at all. Plain `-ngl 99` is faster.
 
@@ -107,6 +118,7 @@ Leave `--moe-cache-nopause` out and the new cache is off. The rest are environme
 | `QWEN4_PROMPT_STAGE=0` | turns off the faster reading of prompts, saves about 0.8 GB on the card. The words can come out a bit different | on |
 | `QWEN4_PROMPT_FILL=0` | reading a prompt no longer fills empty places in the cache | on |
 | `QWEN4_POOL_CLASS=1` | another rule for what stays in the cache. More hits, but not faster on my card. Perhaps it helps on a slow PCIe slot? | off |
+| `GGML_CUDA_PINNED_MAX_MIB=12288` | for tests: lock (pin) at most this many MiB in RAM, to see what happens on a PC where less can be locked | no limit |
 | `QWEN4_SAME_SMALL_BATCH=1` | exact mode: guessing ahead writes exactly the same text as without it. About 13% slower with guessing on | off |
 
 ## Known limits
