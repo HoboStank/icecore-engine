@@ -1799,8 +1799,10 @@ static void * ggml_cuda_host_malloc(size_t size) {
     } else {
         // clear the error
         (void)cudaGetLastError();
-        GGML_LOG_DEBUG("%s: failed to allocate %.2f MiB of pinned memory: %s\n", __func__,
-                           size / 1024.0 / 1024.0, cudaGetErrorString(err));
+        // a warning: the buffer falls back to ordinary RAM, which a kernel can not read by itself (see the MoE cache's GPU lookup)
+        GGML_LOG_WARN("%s: could not pin %.2f MiB of RAM (%s: %s%s), %.2f MiB are pinned; this part stays in ordinary RAM\n", __func__,
+                      size / 1024.0 / 1024.0, cudaGetErrorName(err), cudaGetErrorString(err),
+                      capped ? ", refused by GGML_CUDA_PINNED_MAX_MIB" : "", ggml_cuda_pinned_bytes / 1024.0 / 1024.0);
         return nullptr;
     }
 
@@ -1825,7 +1827,8 @@ static ggml_backend_buffer_t ggml_backend_cuda_host_buffer_type_alloc_buffer(ggm
 static size_t ggml_backend_cuda_host_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {
     GGML_UNUSED(buft);
     // very large pinned allocations can fail (e.g. on Windows) and fall back to pageable memory, smaller ones succeed
-    return 4ull*1024*1024*1024;
+    // pieces of 512 MiB: when the PC refuses to pin more, at most one piece of what it could still pin stays in pageable memory
+    return 512ull*1024*1024;
 }
 
 ggml_backend_buffer_type_t ggml_backend_cuda_host_buffer_type() {
