@@ -1769,8 +1769,21 @@ static bool ggml_backend_buft_is_cuda_host(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cuda_host_buffer_type_name;
 }
 
+// GGML_CUDA_PINNED_MAX_MIB=N, for tests: the pinned host buffers are refused once they would hold more than N MiB in all,
+// as if cudaMallocHost had failed, so that a PC with much RAM shows what a PC does that can pin less
+static size_t ggml_cuda_pinned_max() {
+    static const size_t max = [] {
+        const char * p = getenv("GGML_CUDA_PINNED_MAX_MIB");
+        return p != nullptr && *p != '\0' ? (size_t) strtoull(p, nullptr, 10) << 20 : SIZE_MAX;
+    }();
+    return max;
+}
+
+static std::atomic<size_t> ggml_cuda_pinned_bytes{0};
+
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     CUDA_CHECK(cudaFreeHost(buffer->context));
+    ggml_cuda_pinned_bytes -= buffer->size;
 }
 
 static void * ggml_cuda_host_malloc(size_t size) {
@@ -1779,8 +1792,11 @@ static void * ggml_cuda_host_malloc(size_t size) {
     }
 
     void * ptr = nullptr;
-    cudaError_t err = cudaMallocHost((void **) &ptr, size);
-    if (err != cudaSuccess) {
+    const bool capped = ggml_cuda_pinned_bytes + size > ggml_cuda_pinned_max();
+    cudaError_t err = capped ? cudaErrorMemoryAllocation : cudaMallocHost((void **) &ptr, size);
+    if (err == cudaSuccess) {
+        ggml_cuda_pinned_bytes += size;
+    } else {
         // clear the error
         (void)cudaGetLastError();
         GGML_LOG_DEBUG("%s: failed to allocate %.2f MiB of pinned memory: %s\n", __func__,
