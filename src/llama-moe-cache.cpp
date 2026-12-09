@@ -352,6 +352,7 @@ struct llama_moe_cache::impl {
         size_t host_bytes = 0;
         int32_t n_slots = 0;
         moe_cache_lru lru;
+        bool gpu = false; // the lookup of these layers runs on the GPU: the GPU can read their host experts by itself
     };
 
     struct layer {
@@ -444,6 +445,7 @@ struct llama_moe_cache::impl {
         }
 
         // only cache layers that keep all of their experts in host memory, on the device the layer is assigned to
+        std::vector<size_t> layer_bytes(model.layers.size(), 0);
         for (size_t il = 0; il < model.layers.size(); ++il) {
             std::vector<llama_moe_cache_scales> scales;
             auto experts = llama_moe_cache_layer_experts(model.layers[il], &model.w_scales, &scales);
@@ -486,6 +488,7 @@ struct llama_moe_cache::impl {
                 const size_t bytes = ggml_nbytes(experts[ip]) + (scale_rows[ip][0] + scale_rows[ip][1])*experts[ip]->ne[2]*sizeof(float);
                 it->host_bytes         += bytes;
                 devices[id].host_bytes += bytes;
+                layer_bytes[il]        += bytes;
             }
         }
         if (groups.empty()) {
@@ -498,14 +501,66 @@ struct llama_moe_cache::impl {
                 LLAMA_LOG_WARN("%s: %d slots per layer are too few for the %d experts of one token, using %d\n", __func__, slots_per_layer, (int) n_expert_used, (int) n_expert_used);
                 slots_per_layer = n_expert_used;
             }
-            const std::string why = np_unsupported(model, no_alloc);
+            std::string why = np_unsupported();
+            std::vector<int32_t> on_cpu; // layers whose host experts the GPU can not read by itself
+            if (why.empty() && !no_alloc) {
+                // only the layers whose experts are in pinned memory keep the GPU lookup, the others move to groups with the CPU lookup
+                // (a PC may pin only part of the experts: then the lookup is not turned off for all layers)
+                const size_t n_group = groups.size();
+                for (size_t ig = 0; ig < n_group; ++ig) {
+                    std::vector<int32_t> keep;
+                    group moved;
+                    for (int32_t il : groups[ig].layers) {
+                        if (np_readable(model, groups[ig], il)) {
+                            keep.push_back(il);
+                        } else {
+                            moved.layers.push_back(il);
+                            moved.host_bytes += layer_bytes[il];
+                            on_cpu.push_back(il);
+                        }
+                    }
+                    if (keep.empty()) {
+                        continue; // the whole group keeps the CPU lookup
+                    }
+                    groups[ig].gpu = true;
+                    if (!moved.layers.empty()) {
+                        GGML_ASSERT(groups[ig].n_scalar == 0); // np_unsupported rejects models with scales
+                        moved.id         = groups[ig].id;
+                        moved.ref        = llama_moe_cache_layer_experts(model.layers[moved.layers[0]]);
+                        moved.scale_rows = groups[ig].scale_rows;
+                        groups[ig].layers      = keep;
+                        groups[ig].host_bytes -= moved.host_bytes;
+                        groups[ig].ref         = llama_moe_cache_layer_experts(model.layers[keep[0]]);
+                        groups.push_back(std::move(moved));
+                    }
+                }
+                std::sort(on_cpu.begin(), on_cpu.end());
+                if (on_cpu.size() == layer_count()) {
+                    why = "the GPU can not read the experts of layer " + std::to_string(on_cpu[0]) + " in RAM by itself. they must be in pinned memory: "
+                        "start with --load-mode none, and check that enough RAM is free";
+                }
+            } else if (why.empty()) {
+                // without allocation (memory estimate) the experts have no address yet: the memory of the GPU lookup is measured
+                for (group & g : groups) {
+                    g.gpu = true;
+                }
+            }
             if (why.empty()) {
                 nopause = slots_per_layer;
                 if (this->cpu_share > 0.0f) {
                     LLAMA_LOG_WARN("%s: the GPU lookup computes no misses on the CPU, cpu_share is set to 0\n", __func__);
                     this->cpu_share = 0.0f;
                 }
+                if (!on_cpu.empty()) {
+                    LLAMA_LOG_WARN("%s: the lookup runs on the GPU for %zu of %zu layers, on the CPU for %zu (layers %s): the GPU can not read their experts in RAM by itself, "
+                        "they must be in pinned memory, and only part of the experts could be pinned. check that enough RAM is free\n", __func__,
+                        layer_count() - on_cpu.size(), layer_count(), on_cpu.size(), ranges(on_cpu).c_str());
+                    LLAMA_LOG_WARN("%s: the CPU lookup uses the same %d slots per layer, these layers are slower\n", __func__, slots_per_layer);
+                }
             } else {
+                for (group & g : groups) {
+                    g.gpu = false;
+                }
                 LLAMA_LOG_WARN("%s: the lookup can not run on the GPU: %s\n", __func__, why.c_str());
                 LLAMA_LOG_WARN("%s: using the lookup on the CPU with the same %d slots per layer, this is slower\n", __func__, slots_per_layer);
             }
@@ -539,10 +594,10 @@ struct llama_moe_cache::impl {
             const size_t alignment = ggml_backend_buft_get_alignment(devices[g.id].buft);
             size_t res = 0;
             for (size_t ip = 0; ip < g.ref.size(); ++ip) {
-                res += GGML_PAD(g.ref[ip]->nb[2]*(n_slots + n_zero + n_stage + 1), alignment);
+                res += GGML_PAD(g.ref[ip]->nb[2]*(n_slots + n_zero + stage(g) + 1), alignment);
                 for (int64_t rows : g.scale_rows[ip]) {
                     if (rows > 0) {
-                        res += GGML_PAD(rows*sizeof(float)*(n_slots + n_zero + n_stage + 1), alignment);
+                        res += GGML_PAD(rows*sizeof(float)*(n_slots + n_zero + stage(g) + 1), alignment);
                     }
                 }
             }
@@ -614,7 +669,7 @@ struct llama_moe_cache::impl {
             for (const auto & rows : g.scale_rows) {
                 n_scales += std::count_if(rows.begin(), rows.end(), [](int64_t r) { return r > 0; });
             }
-            n_tensors[g.id] += (g.ref.size() + n_scales)*(1 + g.layers.size()) + g.n_scalar + (nopause > 0 ? 1 : 0);
+            n_tensors[g.id] += (g.ref.size() + n_scales)*(1 + g.layers.size()) + g.n_scalar + (g.gpu ? 1 : 0);
             n_tensors_host  += g.layers.size()*(n_zero > 0 ? 3 : 1); // slot maps and CPU map
         }
         if (n_tensors_host == 0) {
@@ -654,14 +709,14 @@ struct llama_moe_cache::impl {
             ggml_context * ctx = devices[g.id].ctx.get();
             for (size_t ip = 0; ip < g.ref.size(); ++ip) {
                 const ggml_tensor * t = g.ref[ip];
-                ggml_tensor * bank = ggml_new_tensor_3d(ctx, t->type, t->ne[0], t->ne[1], g.n_slots + n_zero + n_stage + 1);
+                ggml_tensor * bank = ggml_new_tensor_3d(ctx, t->type, t->ne[0], t->ne[1], g.n_slots + n_zero + stage(g) + 1);
                 GGML_ASSERT(bank->nb[2] == t->nb[2]);
                 ggml_format_name(bank, "moe_cache.%zu.%s", ig, t->name);
                 g.banks.push_back(bank);
                 llama_moe_cache_scales scale_banks = {};
                 for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
                     if (g.scale_rows[ip][k] > 0) {
-                        scale_banks[k] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, g.scale_rows[ip][k], g.n_slots + n_zero + n_stage + 1);
+                        scale_banks[k] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, g.scale_rows[ip][k], g.n_slots + n_zero + stage(g) + 1);
                         ggml_format_name(scale_banks[k], "moe_cache.%zu.%s.%s", ig, t->name, k == LLAMA_MOE_CACHE_SCALE_WEIGHT ? "scale" : "input_scale");
                     }
                 }
@@ -675,7 +730,7 @@ struct llama_moe_cache::impl {
                 l.scales.resize(l.experts.size());
                 for (size_t ip = 0; ip < l.experts.size(); ++ip) {
                     ggml_tensor * bank   = g.banks[ip];
-                    ggml_tensor * cached = ggml_view_3d(ctx, bank, bank->ne[0], bank->ne[1], g.n_slots + n_zero + n_stage, bank->nb[1], bank->nb[2], 0);
+                    ggml_tensor * cached = ggml_view_3d(ctx, bank, bank->ne[0], bank->ne[1], g.n_slots + n_zero + stage(g), bank->nb[1], bank->nb[2], 0);
                     ggml_format_name(cached, "moe_cache.%s", l.experts[ip]->name);
                     llama_moe_cache_scales bound = scales[ip];
                     for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
@@ -694,8 +749,8 @@ struct llama_moe_cache::impl {
                             ggml_backend_tensor_get(scale, l.scales[ip][k].data(), 0, ggml_nbytes(scale));
                         }
                         const int64_t rows = g.scale_rows[ip][k];
-                        bound[k] = rows == 1 ? ggml_view_1d(ctx, scale_bank, g.n_slots + n_zero + n_stage, 0) :
-                            ggml_view_2d(ctx, scale_bank, rows, g.n_slots + n_zero + n_stage, scale_bank->nb[1], 0);
+                        bound[k] = rows == 1 ? ggml_view_1d(ctx, scale_bank, g.n_slots + n_zero + stage(g), 0) :
+                            ggml_view_2d(ctx, scale_bank, rows, g.n_slots + n_zero + stage(g), scale_bank->nb[1], 0);
                         ggml_format_name(bound[k], "moe_cache.%s", scale->name);
                     }
                     bindings[l.experts[ip]] = { il, (int32_t) ip, cached, bound };
@@ -716,7 +771,7 @@ struct llama_moe_cache::impl {
             }
             devices[g.id].buf_size += alloc_size(g, g.n_slots);
 
-            if (nopause > 0) {
+            if (g.gpu) {
                 np_state.resize(groups.size(), nullptr);
                 np_stats.resize(groups.size(), 0);
                 const size_t bytes = np_state_layout(g, nullptr, ig);
@@ -765,7 +820,7 @@ struct llama_moe_cache::impl {
             if (nopause > 0) {
                 np.assign(layers.size(), qwen4_nopause_layer{});
                 for (size_t ig = 0; ig < groups.size(); ++ig) {
-                    if (groups[ig].n_slots == 0) {
+                    if (groups[ig].n_slots == 0 || !groups[ig].gpu) {
                         continue;
                     }
                     std::vector<uint8_t> img(ggml_nbytes(np_state[ig]), 0);
@@ -799,6 +854,7 @@ struct llama_moe_cache::impl {
         }
         ggml_backend_buffer_set_usage(buf_host.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
+        const bool mixed = lookup_name() == "mixed";
         for (size_t id = 0; id < devices.size(); ++id) {
             const device & d = devices[id];
             if (d.host_bytes == 0) {
@@ -808,16 +864,51 @@ struct llama_moe_cache::impl {
                 ggml_backend_buft_name(d.buft), d.buf_size/1024.0/1024.0, d.host_bytes/1024.0/1024.0, 100.0*cpu_share);
             for (const group & g : groups) {
                 if (g.id == (int32_t) id) {
-                    LLAMA_LOG_WARN("%s: %2zu layers, %s: %5d slots (%.1f%%, %.1f tokens worth)\n", __func__,
+                    LLAMA_LOG_WARN("%s: %2zu layers, %s: %5d slots (%.1f%%, %.1f tokens worth)%s\n", __func__,
                         g.layers.size(), ggml_type_name(g.ref.back()->type), g.n_slots, 100.0*g.n_slots/(g.layers.size()*g.ref[0]->ne[2]),
-                        (double) g.n_slots/(g.layers.size()*n_expert_used));
+                        (double) g.n_slots/(g.layers.size()*n_expert_used), mixed ? (g.gpu ? ", lookup on the GPU" : ", lookup on the CPU") : "");
                 }
             }
         }
     }
 
-    // why the lookup can not run on the GPU for the layers of the groups, empty if it can
-    std::string np_unsupported(const llama_model & model, bool no_alloc) const {
+    // the layers of all groups
+    size_t layer_count() const {
+        size_t n = 0;
+        for (const group & g : groups) {
+            n += g.layers.size();
+        }
+        return n;
+    }
+
+    // sorted layers as "3, 25-39"
+    static std::string ranges(const std::vector<int32_t> & ls) {
+        std::string res;
+        for (size_t i = 0; i < ls.size();) {
+            size_t j = i;
+            while (j + 1 < ls.size() && ls[j + 1] == ls[j] + 1) {
+                j++;
+            }
+            res += (res.empty() ? "" : ", ") + std::to_string(ls[i]) + (j > i ? "-" + std::to_string(ls[j]) : "");
+            i = j + 1;
+        }
+        return res;
+    }
+
+    // why the lookup can not run on the GPU for the layers of any group, empty if it can (if their experts are where the GPU can read them)
+    // the staging slots of group g: only the GPU lookup has the prompt mode
+    int32_t stage(const group & g) const {
+        return g.gpu ? n_stage : 0;
+    }
+
+    // where the lookup runs, for the hit-rate line: "GPU", "CPU", or "mixed" (GPU for some layers, CPU for the others)
+    std::string lookup_name() const {
+        const bool any_gpu = std::any_of(groups.begin(), groups.end(), [](const group & g) { return g.gpu && g.n_slots > 0; });
+        const bool any_cpu = std::any_of(groups.begin(), groups.end(), [](const group & g) { return !g.gpu && g.n_slots > 0; });
+        return any_gpu && any_cpu ? "mixed" : any_gpu ? "GPU" : "CPU";
+    }
+
+    std::string np_unsupported() const {
         for (const group & g : groups) {
             if (g.n_scalar > 0 || std::any_of(g.scale_rows.begin(), g.scale_rows.end(), [](const auto & r) { return r[0] > 0 || r[1] > 0; })) {
                 return "the experts of this model have scales";
@@ -831,35 +922,31 @@ struct llama_moe_cache::impl {
             if (std::any_of(g.ref.begin(), g.ref.end(), [](const ggml_tensor * t) { return t->nb[2] % 16 != 0; })) {
                 return "the size of an expert is not a multiple of 16 bytes";
             }
-            if (no_alloc) {
-                continue; // only the memory is measured, the experts have no address yet
-            }
-            // ask the device with the real addresses of the experts of each layer
-            for (int32_t il : g.layers) {
-                const auto experts = llama_moe_cache_layer_experts(model.layers[il]);
-                qwen4_nopause_layer L = {};
-                L.n_expert = (int32_t) g.ref[0]->ne[2];
-                L.n_used   = n_expert_used;
-                L.cap      = QWEN4_NOPAUSE_MAX_IDS;
-                L.stage0   = -1;
-                L.n_proj   = (int32_t) experts.size();
-                for (int32_t ip = 0; ip < L.n_proj; ++ip) {
-                    L.host[ip]  = experts[ip]->data;
-                    L.esize[ip] = experts[ip]->nb[2];
-                }
-                ggml_init_params params = { 2*ggml_tensor_overhead(), nullptr, true };
-                ggml_context_ptr ctx(ggml_init(params));
-                ggml_tensor * sel = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, n_expert_used);
-                ggml_tensor * op  = ggml_custom_4d(ctx.get(), GGML_TYPE_I32, n_expert_used, 1, 1, 1, &sel, 1, nullptr, 1, (void *) QWEN4_NOPAUSE_OP_ID);
-                const qwen4_nopause_layer * desc = &L;
-                memcpy(&op->op_params[GGML_INTERNAL_OP_PARAMS], &desc, sizeof(desc));
-                if (!ggml_backend_supports_op(devices[g.id].backend, op)) {
-                    return "the GPU can not read the experts of layer " + std::to_string(il) + " in RAM by itself. they must be in pinned memory: "
-                        "start with --load-mode none, and check that enough RAM is free";
-                }
-            }
         }
         return "";
+    }
+
+    // if the GPU can read the host experts of layer il of group g by itself: asks the device with their real addresses
+    // (they must be in pinned memory; a PC may pin only part of them)
+    bool np_readable(const llama_model & model, const group & g, int32_t il) const {
+        const auto experts = llama_moe_cache_layer_experts(model.layers[il]);
+        qwen4_nopause_layer L = {};
+        L.n_expert = (int32_t) g.ref[0]->ne[2];
+        L.n_used   = n_expert_used;
+        L.cap      = QWEN4_NOPAUSE_MAX_IDS;
+        L.stage0   = -1;
+        L.n_proj   = (int32_t) experts.size();
+        for (int32_t ip = 0; ip < L.n_proj; ++ip) {
+            L.host[ip]  = experts[ip]->data;
+            L.esize[ip] = experts[ip]->nb[2];
+        }
+        ggml_init_params params = { 2*ggml_tensor_overhead(), nullptr, true };
+        ggml_context_ptr ctx(ggml_init(params));
+        ggml_tensor * sel = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, n_expert_used);
+        ggml_tensor * op  = ggml_custom_4d(ctx.get(), GGML_TYPE_I32, n_expert_used, 1, 1, 1, &sel, 1, nullptr, 1, (void *) QWEN4_NOPAUSE_OP_ID);
+        const qwen4_nopause_layer * desc = &L;
+        memcpy(&op->op_params[GGML_INTERNAL_OP_PARAMS], &desc, sizeof(desc));
+        return ggml_backend_supports_op(devices[g.id].backend, op);
     }
 
     // the device state of the GPU lookup of group ig: per layer where[n_expert], owner[cap], last[cap], tick, miss list,
@@ -966,7 +1053,7 @@ struct llama_moe_cache::impl {
             return;
         }
         LLAMA_LOG_WARN("llama_moe_cache: %s lookup after %zu small ubatches: hits = %zu, misses = %zu, hit rate = %.2f%%\n",
-            nopause > 0 ? "GPU" : "CPU", n_small, hits, misses, 100.0*hits/(hits + misses));
+            lookup_name().c_str(), n_small, hits, misses, 100.0*hits/(hits + misses));
     }
 
     // the device that caches layer il
@@ -1027,7 +1114,7 @@ struct llama_moe_cache::impl {
         }
         const layer & l = layers[il];
 
-        if (nopause > 0) {
+        if (groups[l.ig].gpu) {
             // the GPU lookup handles ubatches whose selected experts fit in the slots of one layer
             // without allocation (memory estimate) there is no device state: the layer reads the host experts
             const int64_t cap = groups[l.ig].n_slots/(int64_t) groups[l.ig].layers.size();
@@ -1293,7 +1380,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
     }
     ids = ggml_reshape_1d(ctx0, ids, ggml_nelements(ids));
 
-    if (pimpl->nopause > 0) {
+    if (pimpl->groups[pimpl->layers[il].ig].gpu) {
         // the GPU op reads the selected experts, fetches the misses into the banks and returns their slots, all on the device
         const auto & grp = pimpl->groups[pimpl->layers[il].ig];
         ggml_tensor * args[GGML_MAX_SRC] = {};
