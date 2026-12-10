@@ -71,6 +71,9 @@ It picks a cache size for your card, but it doesnt see what other programs alrea
 
 If everything fits on your card, dont use this cache. Plain `-ngl 99` is faster.
 
+**Talk about it:** questions, ideas and your setups are welcome in the icecore Facebook group,
+[icecore: local AI lab](https://www.facebook.com/groups/icecorelab). Test reports and bugs go in **Issues**, so they dont get lost in a feed.
+
 ## Support icecore
 
 icecore is free. If it's useful to you, you can support the work on it with a one-time tip or a small monthly amount. It's
