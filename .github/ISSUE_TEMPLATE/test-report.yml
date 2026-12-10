@@ -1,0 +1,65 @@
+name: Test report
+description: You tried it. Good, slow or crashed, all of it helps.
+title: "Test: <your card>"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing! The easy way: run `test.cmd` from the zip and paste `report.txt` in the first box. Then you only need the two questions below it.
+
+        Issues are public, so have a quick read through what you paste first.
+  - type: textarea
+    id: report
+    attributes:
+      label: report.txt
+      description: The whole file. If test.cmd didnt work, leave this empty and fill in the boxes at the bottom.
+      render: text
+  - type: dropdown
+    id: words
+    attributes:
+      label: Are the words right?
+      description: Ask it a few things yourself. Do the answers make sense?
+      options:
+        - "Yes, normal answers"
+        - "Mostly, but something is odd (tell me below)"
+        - "No, nonsense or repeated words"
+        - "It never got that far"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Anything you noticed. If it crashed, paste the last lines it printed.
+  - type: input
+    id: card
+    attributes:
+      label: Card and its memory
+      description: From here on only if you have no report.txt
+      placeholder: RTX 3060, 12 GB
+  - type: input
+    id: driver
+    attributes:
+      label: NVIDIA driver
+      description: Run nvidia-smi, it's in the top line
+      placeholder: "581.57"
+  - type: input
+    id: system
+    attributes:
+      label: System, processor and RAM
+      placeholder: Windows 11, Ryzen 5 5600, 32 GB
+  - type: textarea
+    id: command
+    attributes:
+      label: The command you ran
+      render: text
+  - type: input
+    id: with
+    attributes:
+      label: Writing speed with the cache
+      placeholder: 64 experts a layer, 45 tokens/s
+  - type: input
+    id: without
+    attributes:
+      label: Writing speed without it
+      placeholder: 20 tokens/s
