@@ -1,8 +1,3 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/banner-dark.svg">
-  <img alt="icecore engine: big expert models (MoE) that dont fit on your NVIDIA card" src="../assets/banner-light.svg">
-</picture>
-
 # icecore engine (experimental)
 
 A changed copy of [llama.cpp](https://github.com/ggml-org/llama.cpp) for big expert models (MoE) that dont fit on your NVIDIA card. Made for **Qwen4-35B-A3B**.
@@ -70,17 +65,6 @@ Then point your chat app at `http://127.0.0.1:8080/v1`. There is no chat page in
 It picks a cache size for your card, but it doesnt see what other programs already use there. Out of memory, or a lot slower than you expected? Windows doesnt always say it when the card is full. Put a smaller number after the model file, like `.\start.cmd "C:\path\to\model.gguf" 32`. Same for `test.cmd`.
 
 If everything fits on your card, dont use this cache. Plain `-ngl 99` is faster.
-
-**Talk about it:** questions, ideas and your setups are welcome in the icecore Facebook group,
-[icecore: local AI lab](https://www.facebook.com/groups/icecorelab). Test reports and bugs go in **Issues**, so they dont get lost in a feed.
-
-## Support icecore
-
-icecore is free. If it's useful to you, you can support the work on it with a one-time tip or a small monthly amount. It's
-a thank-you, not a purchase. Testing it on your card helps just as much as money.
-
-<a href="https://github.com/sponsors/HoboStank"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/support/github-sponsors-dark.svg"><img alt="Sponsor on GitHub" src="../assets/support/github-sponsors-light.svg"></picture></a>
-<a href="https://ko-fi.com/icecore"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/support/ko-fi-dark.svg"><img alt="Tip on Ko-fi" src="../assets/support/ko-fi-light.svg"></picture></a>
 
 ## The rest
 

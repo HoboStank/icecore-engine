@@ -1,5 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="140" height="40" viewBox="0 0 140 40" role="img" aria-label="Tip on Ko-fi">
-<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1A3F57"/><stop offset="1" stop-color="#132C3D"/></linearGradient></defs>
-<rect x="0.75" y="0.75" width="138.5" height="38.5" rx="19.25" fill="url(#bg)" stroke="#4E8DB0" stroke-width="1.5"/>
-<text x="70" y="25.2" text-anchor="middle" font-family="'Segoe UI Variable Text','Segoe UI',-apple-system,BlinkMacSystemFont,'Helvetica Neue',Arial,sans-serif" font-size="15" font-weight="600" fill="#E6F3F9">Tip on Ko-fi</text>
-</svg>
