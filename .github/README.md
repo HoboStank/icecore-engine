@@ -25,7 +25,7 @@ The experts sit in your normal RAM, and the card keeps the ones you use most. ll
 
 It asks the same questions with this cache, with llama.cpp's own cache at the same size, and with no cache. It only talks to your own PC and sends nothing anywhere. Crashes and slow results are just as useful.
 
-If it says **the lookup on the card did NOT run**, you cant compare the two caches. Please send that report too, it has the reason in it.
+If it says **the lookup on the card did NOT run**, or ran only for some layers, you cant compare the two caches. Please send that report too, it has the reason in it.
 
 ## Results so far
 
@@ -39,7 +39,7 @@ Tokens per second: **this one** / llama.cpp's own cache / no cache.
 | RTX 3060 | 32 GB, Windows 11 | 64 | 43.6* / 43.4 / 21.9 | 70.0* / 70.8 / 58.0 |
 | RTX 2080 Ti | 32 GB, Windows 11 | 64 | 48.2* / 48.1 / 23.2 | 53.5* / 53.2 / 63.6 |
 
-\* The lookup on the card didnt run here, so both numbers are llama.cpp's way. I dont know why yet. The 0.1.0 report hid the reason, 0.1.1 shows it.
+\* The lookup on the card didnt run here, so both numbers are llama.cpp's way. On the 3060 only part of the experts could be locked (pinned) in RAM, and that switched it off. 0.1.2 keeps it on for the locked layers.
 
 Short questions read slower than with llama.cpp's own cache. Long texts are where it gains: 3,012 against 763 on my 5090. Nobody else has tried a long text yet.
 
@@ -55,8 +55,8 @@ Short questions read slower than with llama.cpp's own cache. Long texts are wher
 You also need:
 - 8 GB of card memory or more. [6 GB is a try](https://github.com/HoboStank/icecore-engine/blob/icecore/experimental/MORE.md#card-memory).
 - An NVIDIA driver 580 or newer.
-- RAM: 64 GB worked. With 32 GB it ran twice, but only with llama.cpp's lookup.
-- About 38 GB of disk, on an SSD. The first answers can be a lot slower, because a part of the model still comes from the disk.
+- RAM: 64 GB worked. 32 GB: 0.1.2 is built for it, not tested yet.
+- About 38 GB of disk, on an SSD.
 - Windows 10 or 11, 64-bit. Linux you [build yourself](https://github.com/HoboStank/icecore-engine/blob/icecore/experimental/MORE.md#build-it-yourself).
 
 ## Start it
