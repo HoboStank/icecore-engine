@@ -60,6 +60,8 @@ I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers
 
 - The server took 20.5 GB of my RAM with the cache.
 - With 32 GB it ran twice, but only with llama.cpp's lookup. [What the testers measured](#what-the-testers-measured) says why, and what 0.1.2 changes.
+- **16 GB is too little for the lookup on the card.** `--load-mode none` needs about 20 GB of free RAM with this model. On a 16 GB laptop the RAM filled up, the PC froze for 14 minutes, and the server never said why. The log just stopped at `loading model`.
+  With 16 GB, leave `--load-mode none` out, so run the command by hand instead of `start.cmd`. Then it uses llama.cpp's way on the processor. On that laptop it still wrote 20.3 tokens/s with the cache, against 9.3 with no cache.
 - The model needs about 38 GB of disk. Use an SSD, because a 14 GB part of it is read from disk as needed.
 - Any 64-bit processor. The zip has a part for old ones without AVX2 too.
 
@@ -72,7 +74,7 @@ This is what `start.cmd` runs, with the number for your card:
 ```
 
 - `--n-cpu-moe 99` keeps the experts in RAM.
-- `--load-mode none` is needed. Without it the card cant reach the experts, and you get the slower lookup on the processor. That was half the speed for me, 73 tokens/s instead of 145 with a quarter of the experts.
+- `--load-mode none` is needed. Without it the card cant reach the experts, and you get the slower lookup on the processor. That was half the speed for me, 73 tokens/s instead of 145 with a quarter of the experts. It needs about 20 GB of free RAM with Qwen4-35B-A3B Q4_K_M, see [RAM](#ram-disk-and-processor).
 - `--moe-cache-nopause 64` is how many experts of each layer stay on the card. More is faster and takes more card memory.
 
 If the lookup on the card cant run, the log says so when the server starts, and the reason is at the end of the line:
@@ -147,6 +149,15 @@ experimental/build-linux.sh
 build-icecore/bin/llama-server -m model.gguf -ngl 99 --n-cpu-moe 99 --load-mode none --moe-cache-nopause 64 -c 16384 -np 1
 ```
 
-I havent run the Linux one myself. One tester built it on Debian with an RTX 3080 Ti, without changing anything, and it worked. CUDA 13.0 refused their compiler, GCC 16.2. With CUDA 13.5.1 it built.
+I havent run the Linux one myself. Two testers built it without changing anything:
 
-`test.cmd` is only for Windows. On Linux, run the command above with and without `--moe-cache-nopause 64`, and fill in the boxes at the bottom of the **Test report** form.
+- Debian, RTX 3080 Ti: CUDA 13.0 refused their compiler, GCC 16.2. With CUDA 13.5.1 it built.
+- Pop!_OS 24.04 laptop, RTX 2070: CUDA 13.1, GCC 13.3, driver 595. CUDA 13.5 doesnt work with that driver. The CUDA Toolkit cant be newer than the "CUDA Version" in the top line of `nvidia-smi`, and for driver 595 that is 13.2.
+
+`test.cmd` is only for Windows. On Linux there is `test-linux.py`, which does the same test (it needs Python 3, nothing else):
+
+```
+python3 experimental/package/test-linux.py /path/to/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
+```
+
+It writes `report.txt` for the **Test report** form. If there isnt enough free RAM for `--load-mode none`, it says so and stops, instead of freezing the PC. It doesnt have `-Official` yet.

@@ -9,12 +9,14 @@ The experts sit in your normal RAM, and the card keeps the ones you use most. ll
 ## Test it in 4 steps
 
 1. Download the zip from [Releases](https://github.com/HoboStank/icecore-engine/releases) and unpack it. No CUDA or Visual Studio needed.
-2. Get `Qwen4-35B-A3B-Q4_K_M.gguf` (36 GB) from [ggml-org on Hugging Face](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF).
+2. Get Qwen4-35B-A3B Q4_K_M (33 GB) from [ggml-org on Hugging Face](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF). It comes as 3 files, `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` and two more. Put all 3 in one folder.
 3. Open a terminal in the unpacked folder and run:
 
 ```
-.\test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
+.\test.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
 ```
+
+Give it the first file, it finds the other two.
 
 4. Read `report.txt`, then paste it into a **Test report** under [Issues](https://github.com/HoboStank/icecore-engine/issues). Issues are public.
 
@@ -50,14 +52,14 @@ Short questions read slower than with llama.cpp's own cache. Long texts are wher
 You also need:
 - 8 GB of card memory or more. [6 GB is a try](../experimental/MORE.md#card-memory).
 - An NVIDIA driver 580 or newer.
-- RAM: 64 GB worked. 32 GB: 0.1.2 is built for it, not tested yet.
+- RAM: 64 GB worked. 32 GB: 0.1.2 is built for it, not tested yet. 16 GB is too little: loading can freeze your PC, see [RAM](../experimental/MORE.md#ram-disk-and-processor).
 - About 38 GB of disk, on an SSD.
 - Windows 10 or 11, 64-bit. Linux you [build yourself](../experimental/MORE.md#build-it-yourself).
 
 ## Start it
 
 ```
-.\start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M.gguf"
+.\start.cmd "C:\path\to\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
 ```
 
 Then point your chat app at `http://127.0.0.1:8080/v1`. There is no chat page in this build.
