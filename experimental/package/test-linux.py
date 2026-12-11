@@ -179,11 +179,15 @@ def model_gib(model):
     return sum(x.stat().st_size for x in parts) / 1024 ** 3
 
 
-def hide_private(text):
+def hide_private(text, folders=()):
+    """Takes private names out: the folders of the model, the server and this script (logs of a failed load can
+    name the model's full path, under /mnt or /srv as well as under home), then home and the user name."""
+    for f in sorted({str(x) for x in folders if len(str(x)) > 1}, key=len, reverse=True):
+        text = text.replace(f, "<folder>")
     return text.replace(str(Path.home()), "~").replace(os.environ.get("USER", "\0"), "<user>")
 
 
-def report(facts, rows):
+def report(facts, rows, folders=()):
     t = [f"icecore-engine test report (Linux port of test.ps1, {VERSION})", ""] + facts + [""]
     for r in rows:
         if r["ok"]:
@@ -201,7 +205,7 @@ def report(facts, rows):
     t.append("--- the first answers (our cache), to check the words are right")
     if rows and rows[0]["texts"]:
         t += [x.strip()[:400].replace("\n", " ") for x in rows[0]["texts"]]
-    return hide_private("\n".join(t)) + "\n"
+    return hide_private("\n".join(t), folders) + "\n"
 
 
 def main():
@@ -249,7 +253,9 @@ def main():
         size, same = 934 + 72.656 * slots, "about the same,"   # test.ps1's estimate for Qwen4-35B-A3B Q4_K_M
     rows.append(measure(f"llama.cpp's own cache, {same} {int(size)} MiB", a.exe, model, ["--moe-cache-mib", str(int(size))], False, logdir, a.port))
     rows.append(measure("no cache, experts on the processor", a.exe, model, [], False, logdir, a.port))
-    text = report(facts, rows)
+    folders = {Path(a.model).absolute().parent, Path(model).parent, Path(a.exe).absolute().parent,
+               Path(a.exe).resolve().parent, Path(__file__).resolve().parents[2]}
+    text = report(facts, rows, folders)
     Path(a.out).write_text(text)
     print("\n" + text)
     bad = sum(not r["ok"] for r in rows)
