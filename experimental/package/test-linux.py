@@ -10,6 +10,8 @@ It uses 127.0.0.1 only and sends nothing anywhere.
 
 For a model in several files, give the first one (...-00001-of-00003.gguf).
 Before it starts, it checks that there is enough free RAM for --load-mode none (--force skips that).
+Names and folders are taken out of the report, and it is written again before each step, so there is one even if
+the PC stops.
 """
 import argparse
 import json
@@ -180,14 +182,21 @@ def model_gib(model):
 
 
 def hide_private(text, folders=()):
-    """Takes private names out: the folders of the model, the server and this script (logs of a failed load can
-    name the model's full path, under /mnt or /srv as well as under home), then home and the user name."""
+    """Takes private names out: the folders of the model (as given and with links followed), the server, this script
+    and the report (logs of a failed load can name the model's full path, under /mnt or /srv as well as under home),
+    then home, the user name and the PC's name."""
     for f in sorted({str(x) for x in folders if len(str(x)) > 1}, key=len, reverse=True):
         text = text.replace(f, "<folder>")
-    return text.replace(str(Path.home()), "~").replace(os.environ.get("USER", "\0"), "<user>")
+    home = str(Path.home())
+    if len(home) > 1:
+        text = text.replace(home, "~")
+    names = [(n, mark) for n, mark in ((socket.gethostname(), "<pc>"), (os.environ.get("USER", ""), "<user>")) if len(n) > 2]
+    for n, mark in sorted(names, key=lambda x: len(x[0]), reverse=True):   # whole names only, so "pi" can't eat "pinned"
+        text = re.sub(r"(?<![\w.-])" + re.escape(n) + r"(?![\w-])", mark, text)
+    return text
 
 
-def report(facts, rows, folders=()):
+def report(facts, rows, folders=(), now=""):
     t = [f"icecore-engine test report (Linux port of test.ps1, {VERSION})", ""] + facts + [""]
     for r in rows:
         if r["ok"]:
@@ -197,6 +206,8 @@ def report(facts, rows, folders=()):
             t.append(f"{r['name']}: FAILED, {r['why']}")
         if r["note"]:
             t.append(f"  {r['note']}")
+    if now:
+        t.append(f"NOT FINISHED. The last thing it started: {now}")
     t.append("")
     for r in rows:
         t.append(f"--- {r['name']}: from its log")
@@ -218,7 +229,7 @@ def main():
     ap.add_argument("--port", type=int, default=18080)
     ap.add_argument("--force", action="store_true", help="start even if there seems to be too little free RAM")
     a = ap.parse_args()
-    model = str(Path(a.model).resolve())
+    model = os.path.abspath(a.model)   # not resolve(): a split part linked from the Hugging Face cache must keep its name
     if not Path(model).is_file():
         sys.exit("There is no such model file.")
     if not os.access(a.exe, os.X_OK):
@@ -247,16 +258,26 @@ def main():
              f"Slots:      {slots} experts a layer"]
     logdir = Path(a.out).resolve().parent / (Path(a.out).stem + "-logs")
     logdir.mkdir(parents=True, exist_ok=True)
-    rows = [measure(f"our cache, {slots} experts a layer", a.exe, model, ["--moe-cache-nopause", str(slots)], True, logdir, a.port)]
+    folders = {Path(model).parent, Path(model).resolve().parent, Path(a.exe).absolute().parent,
+               Path(a.exe).resolve().parent, Path(__file__).resolve().parents[2], Path(a.out).resolve().parent}
+    rows = []
+
+    def save(now=""):
+        text = report(facts, rows, folders, now)
+        Path(a.out).write_text(text)
+        return text
+
+    def run(name, more, ours=False):
+        save(name)   # as test.ps1: there is a report even if the PC stops during this one
+        rows.append(measure(name, a.exe, model, more, ours, logdir, a.port))
+
+    run(f"our cache, {slots} experts a layer", ["--moe-cache-nopause", str(slots)], True)
     size, same = rows[0]["size"], "the same"
     if size <= 0:
         size, same = 934 + 72.656 * slots, "about the same,"   # test.ps1's estimate for Qwen4-35B-A3B Q4_K_M
-    rows.append(measure(f"llama.cpp's own cache, {same} {int(size)} MiB", a.exe, model, ["--moe-cache-mib", str(int(size))], False, logdir, a.port))
-    rows.append(measure("no cache, experts on the processor", a.exe, model, [], False, logdir, a.port))
-    folders = {Path(a.model).absolute().parent, Path(model).parent, Path(a.exe).absolute().parent,
-               Path(a.exe).resolve().parent, Path(__file__).resolve().parents[2]}
-    text = report(facts, rows, folders)
-    Path(a.out).write_text(text)
+    run(f"llama.cpp's own cache, {same} {int(size)} MiB", ["--moe-cache-mib", str(int(size))])
+    run("no cache, experts on the processor", [])
+    text = save()
     print("\n" + text)
     bad = sum(not r["ok"] for r in rows)
     sys.exit(2 if bad else 0)
