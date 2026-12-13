@@ -1136,3 +1136,27 @@ void llama_prefetch(llama_memory_ranges mr) {
     GGML_UNUSED(mr);
 #endif
 }
+
+size_t llama_ram_available() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    return GlobalMemoryStatusEx(&status) ? (size_t) status.ullAvailPhys : 0;
+#elif defined(__linux__)
+    FILE * f = fopen("/proc/meminfo", "r");
+    if (f == nullptr) {
+        return 0;
+    }
+    char line[256];
+    unsigned long long kb = 0;
+    while (fgets(line, sizeof(line), f) != nullptr) {
+        if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) {
+            break;
+        }
+    }
+    fclose(f);
+    return (size_t) kb * 1024;
+#else
+    return 0;
+#endif
+}

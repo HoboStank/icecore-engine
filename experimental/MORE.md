@@ -60,8 +60,8 @@ I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers
 
 - The server took 20.5 GB of my RAM with the cache.
 - With 32 GB it ran twice, but only with llama.cpp's lookup. [What the testers measured](#what-the-testers-measured) says why, and what 0.1.2 changes.
-- **16 GB is too little for the lookup on the card.** `--load-mode none` needs about 20 GB of free RAM with this model. On a 16 GB laptop the RAM filled up, the PC froze for 14 minutes, and the server never said why. The log just stopped at `loading model`.
-  With 16 GB, leave `--load-mode none` out, so run the command by hand instead of `start.cmd`. Then it uses llama.cpp's way on the processor. On that laptop it still wrote 20.3 tokens/s with the cache, against 9.3 with no cache.
+- **16 GB is too little for the lookup on the card.** `--load-mode none` needs about 20 GB of free RAM with this model. Up to 0.1.2, on a 16 GB laptop the RAM filled up, the PC froze for 14 minutes, and the server never said why. The log just stopped at `loading model`.
+  Now the server checks the free RAM first. If it's too little, it says so and loads with mmap instead, which uses llama.cpp's way on the processor. On that laptop that wrote 20.3 tokens/s with the cache, against 9.3 with no cache.
 - The model needs about 38 GB of disk. Use an SSD, because a 14 GB part of it is read from disk as needed.
 - Any 64-bit processor. The zip has a part for old ones without AVX2 too.
 
@@ -121,6 +121,7 @@ Leave `--moe-cache-nopause` out and the new cache is off. The rest are environme
 | `QWEN4_PROMPT_FILL=0` | reading a prompt no longer fills empty places in the cache | on |
 | `QWEN4_POOL_CLASS=1` | another rule for what stays in the cache. More hits, but not faster on my card. Perhaps it helps on a slow PCIe slot? | off |
 | `GGML_CUDA_PINNED_MAX_MIB=12288` | for tests: lock (pin) at most this many MiB in RAM, to see what happens on a PC where less can be locked | no limit |
+| `LLAMA_LOAD_RAM_CHECK=0` | with `--load-mode none`, loads the model like that even when there seems to be too little free RAM. Normally it checks first, and loads with mmap if the RAM is too small, because filling the RAM can freeze the PC | on |
 | `QWEN4_SAME_SMALL_BATCH=1` | exact mode: guessing ahead writes exactly the same text as without it. About 13% slower with guessing on | off |
 
 ## Known limits

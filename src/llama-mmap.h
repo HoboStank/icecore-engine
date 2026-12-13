@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 #include <cstdio>
+#include <stdexcept>
 
 // staging buffer size for direct I/O reads, 64MB works well for NVMe drives
 #define LLAMA_DIRECT_IO_BUFFER_SIZE (64 * 1024 * 1024)
@@ -63,6 +64,15 @@ struct llama_mmap {
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;
+};
+
+// the RAM a program can still get without swapping (MemAvailable on Linux, ullAvailPhys on Windows), 0 if unknown
+size_t llama_ram_available();
+
+// thrown while loading when --load-mode none (or dio) would need more RAM than is free:
+// llama_model_load_from_file then loads the model again with mmap
+struct llama_not_enough_ram_error : public std::runtime_error {
+    using std::runtime_error::runtime_error;
 };
 
 struct llama_mlock {
