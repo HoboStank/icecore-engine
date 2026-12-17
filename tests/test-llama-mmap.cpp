@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -218,8 +219,88 @@ static void check_mmap(testing & t, const std::filesystem::path & path) {
     }
 }
 
+#if defined(__linux__)
+// a made-up /proc/self/cgroup and /sys/fs/cgroup
+struct fake_cgroup {
+    std::filesystem::path dir;
+
+    fake_cgroup() {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        dir = std::filesystem::temp_directory_path() / ("test-llama-cgroup-" + std::to_string(now));
+        std::filesystem::create_directories(dir / "fs");
+    }
+
+    ~fake_cgroup() {
+        std::error_code error;
+        std::filesystem::remove_all(dir, error);
+    }
+
+    void write(const std::string & name, const std::string & text) const {
+        std::filesystem::create_directories((dir / name).parent_path());
+        std::ofstream(dir / name) << text;
+    }
+
+    size_t free() const {
+        return llama_cgroup_ram_free((dir / "self").string(), (dir / "fs").string());
+    }
+};
+
+static void check_cgroup(testing & t) {
+    const size_t none = SIZE_MAX;
+    {
+        fake_cgroup c;
+        t.assert_equal("no cgroup file", none, c.free());
+        c.write("self", "0::/\n");
+        t.assert_equal("v2, the root has no limit files", none, c.free());
+        c.write("fs/memory.max", "max\n");
+        c.write("fs/memory.current", "500\n");
+        t.assert_equal("v2, max is no limit", none, c.free());
+        c.write("fs/memory.max", "10000\n");
+        t.assert_equal("v2, a container's own root", size_t(9500), c.free());
+        c.write("fs/memory.stat", "anon 100\nfile 400\ninactive_file 300\nactive_file 50\nslab 7\n");
+        t.assert_equal("v2, the file cache can be taken back", size_t(9850), c.free());
+        c.write("fs/memory.high", "8000\n");
+        t.assert_equal("v2, memory.high is a limit too", size_t(7850), c.free());
+        c.write("fs/memory.current", "20000\n");
+        t.assert_equal("v2, more used than allowed", size_t(0), c.free());
+    }
+    {
+        fake_cgroup c;
+        c.write("self", "0::/a/b/c\n");
+        c.write("fs/a/memory.max", "7000\n");
+        c.write("fs/a/memory.current", "1000\n");
+        c.write("fs/a/b/memory.max", "max\n");
+        c.write("fs/a/b/memory.current", "900\n");
+        c.write("fs/a/b/c/memory.max", "9000\n");
+        c.write("fs/a/b/c/memory.current", "800\n");
+        t.assert_equal("v2, the group above is tighter", size_t(6000), c.free());
+        c.write("fs/a/b/c/memory.max", "2000\n");
+        t.assert_equal("v2, the own group is tighter", size_t(1200), c.free());
+        c.write("self", "0::/../x\n");
+        t.assert_equal("v2, a group outside of the container", none, c.free());
+    }
+    {
+        fake_cgroup c;
+        c.write("self", "12:cpuset:/docker/1\n4:cpu,memory:/docker/1\n0::/\n");
+        c.write("fs/memory/memory.limit_in_bytes", "6000\n");
+        c.write("fs/memory/memory.usage_in_bytes", "3000\n");
+        c.write("fs/memory/memory.stat", "inactive_file 1\nactive_file 1\ntotal_inactive_file 1500\ntotal_active_file 500\n");
+        t.assert_equal("v1, the host's path does not exist here", size_t(5000), c.free());
+        c.write("fs/memory/docker/1/memory.limit_in_bytes", "4000\n");
+        c.write("fs/memory/docker/1/memory.usage_in_bytes", "1000\n");
+        t.assert_equal("v1, the own group", size_t(3000), c.free());
+        c.write("fs/memory/memory.limit_in_bytes", "9223372036854771712\n");
+        c.write("fs/memory/docker/1/memory.limit_in_bytes", "9223372036854771712\n");
+        t.assert_true("v1, no limit is a huge number", c.free() > size_t(1) << 60);
+    }
+}
+#endif
+
 int main() {
     testing t;
+#if defined(__linux__)
+    t.test("cgroup", [&] (testing & t) { check_cgroup(t); });
+#endif
     temporary_file test_file;
     t.test("test_pattern", [&] (testing & t) { check_test_pattern(t); });
     t.test("write_test_file", [&] (testing &) { write_test_file(test_file.path); });

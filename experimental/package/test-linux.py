@@ -6,7 +6,9 @@ Starts llama-server three times with the same questions and writes a report:
 Each setting: 3 questions x 3 rounds, temperature 0, 300 tokens, the first round only warms up (as test.ps1).
 It uses 127.0.0.1 only and sends nothing anywhere.
 
-  python3 experimental/package/test-linux.py MODEL.gguf [--slots N] [--exe path/to/llama-server] [--out report.txt]
+  python3 experimental/package/test-linux.py MODEL.gguf [--slots N] [--long TOKENS] [--exe path/to/llama-server] [--out report.txt]
+
+--long 10000 also reads a long text (about that many tokens) in each setting: that's where the cache gains most.
 
 For a model in several files, give the first one (...-00001-of-00003.gguf).
 Before it starts, it checks that there is enough free RAM for --load-mode none (--force skips that).
@@ -16,6 +18,7 @@ the PC stops.
 import argparse
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -29,12 +32,30 @@ FELLBACK = re.compile(r"the lookup can not run on the GPU|using the lookup on th
 RATE = re.compile(r"lookup after \d+ small")
 PARTLY = re.compile(r"the lookup runs on the GPU for \d+ of \d+ layers|the CPU lookup uses the same")
 PINNED = re.compile(r"could not pin [\d.]+ MiB of RAM")
+NOFIT = re.compile(r"--load-mode \w+ needs [\d.]+ MiB of RAM|loaded again with mmap")   # too little free RAM
 INFO = re.compile(r"llama_moe_cache|MoE cache|ggml_cuda_init|slots per layer|prompt mode")
 QUESTIONS = [
     "Write a Python function that checks whether a text is a palindrome, and explain it.",
     "Give me a simple recipe for pumpkin soup for four people.",
     "Explain in about 200 words how a lighthouse works.",
 ]
+
+
+WORDS = ("the of and to in is was for on that with as by at from it this be are which or an has have had not were "
+         "their one all new more also two first time after other many some years city water light house river people "
+         "made school work power north south found built known called during between under small large early later "
+         "ship stone road land town tower coast harbour station village market church bridge island valley forest "
+         "lamp keeper night storm wind sea wave rock signal beam glass lens oil fire mile sailor captain winter").split()
+
+
+def long_text(tokens, seed=1):
+    """A fixed text of about this many tokens: the same words in the same order on every PC, so runs compare."""
+    rnd, out, n = random.Random(seed), [], 0
+    while n < tokens / 1.1:                                    # about 1.1 tokens a word (7056 for 6415 words)
+        k = rnd.randint(8, 18)
+        out.append(" ".join(rnd.choice(WORDS) for _ in range(k)).capitalize() + ".")
+        n += k
+    return " ".join(out)
 
 
 def smi(what):
@@ -71,13 +92,21 @@ def rss_gb(pid):
         return None
 
 
-def measure(name, exe, model, more, ours, logdir, port):
-    out = {"name": name, "ok": False, "size": 0.0, "texts": [], "log": [], "note": None, "why": None}
+def failure(step, e, p):
+    if p and p.poll() is not None:
+        return f"the server stopped {step}, with exit code {p.returncode}"
+    return f"{step}: {e}"
+
+
+def measure(name, exe, model, more, ours, logdir, port, long=0):
+    out = {"name": name, "ok": False, "size": 0.0, "texts": [], "log": [], "note": None, "why": None,
+           "long_why": None}
     log = logdir / (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") + ".log")
     port = free_port(port)
     url = f"http://127.0.0.1:{port}"
     before = smi("memory.used")
-    cmd = [exe, "-m", model, "-ngl", "99", "--n-cpu-moe", "99", "--load-mode", "none", "-c", "8192", "-np", "1",
+    ctx = max(8192, long + 1024)
+    cmd = [exe, "-m", model, "-ngl", "99", "--n-cpu-moe", "99", "--load-mode", "none", "-c", str(ctx), "-np", "1",
            "--host", "127.0.0.1", "--port", str(port)] + more
     print(f"\n{name}\n  {' '.join(Path(c).name if c == model else c for c in cmd[1:])}")
     step = "while starting"
@@ -120,10 +149,22 @@ def measure(name, exe, model, more, ours, logdir, port):
             out["ram"] = rss_gb(p.pid)
             out["ok"] = True
             print(f"  writing {out['write']:.1f} tokens/s, reading {out['read']:.1f} tokens/s, card {out['card']} MiB")
+            if long:                                           # last, so if it fails the numbers above still count
+                try:
+                    text = "Say in one sentence what this text is about.\n\n" + long_text(long)
+                    for k in range(2):                         # the first read warms the cache up, the second counts
+                        step = f"while reading the long text ({k + 1} of 2)"
+                        r = post(url + "/v1/chat/completions", {
+                            "messages": [{"role": "user", "content": text}], "temperature": 0, "max_tokens": 20,
+                            "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False}})
+                    t = r["timings"]
+                    out["long"] = (t["prompt_n"], 1000 * t["prompt_n"] / t["prompt_ms"])
+                    print(f"  long text: {out['long'][0]} tokens read at {out['long'][1]:.1f} tokens/s")
+                except Exception as e:  # noqa: BLE001
+                    out["long_why"] = failure(step, e, p)
+                    print(f"  long text: FAILED, {out['long_why']}")
         except Exception as e:  # noqa: BLE001 - every failure goes in the report, as test.ps1 does
-            out["why"] = f"{step}: {e}"
-            if p and p.poll() is not None:
-                out["why"] = f"the server stopped {step}, with exit code {p.returncode}"
+            out["why"] = failure(step, e, p)
         finally:
             if p and p.poll() is None:
                 p.terminate()
@@ -136,13 +177,20 @@ def measure(name, exe, model, more, ours, logdir, port):
         m = re.search(r"MoE cache size =\s*([\d.]+) MiB", l)
         if m:
             out["size"] += float(m.group(1))
+    ramlog = [l for l in lines if NOFIT.search(l)][:2]
     why = [l for l in lines if FELLBACK.search(l)][:4]
     part = [l for l in lines if PARTLY.search(l)][:2]
     pins = [l for l in lines if PINNED.search(l)]
     hits = [l for l in lines if RATE.search(l)]
-    out["log"] = why + part + pins[:1] + pins[1:][-1:]
-    out["log"] += [l for l in lines if INFO.search(l) and not (FELLBACK.search(l) or PARTLY.search(l) or RATE.search(l))][:20]
+    out["log"] = ramlog + why + part + pins[:1] + pins[1:][-1:]
+    out["log"] += [l for l in lines if INFO.search(l) and not (NOFIT.search(l) or FELLBACK.search(l) or PARTLY.search(l) or RATE.search(l))][:20]
     out["log"] += hits[:1] + (hits[-1:] if len(hits) > 1 else [])
+    short = None
+    for l in ramlog:
+        m = re.search(r"needs ([\d.]+) MiB of RAM.* plus about ([\d.]+) MiB.* only ([\d.]+) MiB is free", l)
+        if m:
+            short = (f"too little RAM was free: {m.group(3)} MiB, and the model needs {m.group(1)} MiB plus about {m.group(2)}. "
+                     "So the server loaded it with mmap instead of --load-mode none. Close other programs and run the test again")
     if ours and (why or any("CPU lookup" in h for h in hits)):
         reason = "the log gave no reason"
         for w in why:
@@ -150,6 +198,7 @@ def measure(name, exe, model, more, ours, logdir, port):
             if m:
                 reason = m.group(2)
                 break
+        reason = short or reason
         out["name"] += " (the lookup on the card did NOT run)"
         out["note"] = ("The lookup on the card did NOT run, so these numbers don't show what it can do. "
                        f"Don't compare them with llama.cpp's own cache. Reason: {reason}")
@@ -159,8 +208,12 @@ def measure(name, exe, model, more, ours, logdir, port):
             out["name"] += f" (the lookup on the card ran for {m.group(1)} of {m.group(2)} layers)"
             out["note"] = (f"Only part of the experts could be locked (pinned) in RAM, so the lookup on the card ran for "
                            f"{m.group(1)} of {m.group(2)} layers. The other {m.group(3)} used the slower lookup on the processor.")
-    if not out["ok"]:
+    elif short:
+        out["name"] += " (loaded with mmap)"
+        out["note"] = f"Loaded with mmap, because {short}."
+    if not out["ok"] or out["long_why"]:
         out["log"] += ["its last lines:"] + [l for l in lines if not RATE.search(l)][-12:]
+    if not out["ok"]:
         print(f"  FAILED, {out['why']}")
     if out["note"]:
         print(f"  {out['note']}")
@@ -201,7 +254,10 @@ def report(facts, rows, folders=(), now=""):
     for r in rows:
         if r["ok"]:
             ram = f", RAM {r['ram']:.1f} GB" if r.get("ram") else ""
-            t.append(f"{r['name']}: writing {r['write']:.1f} tokens/s, reading {r['read']:.1f} tokens/s, card {r['card']} MiB{ram}")
+            lng = f", long text of {r['long'][0]} tokens read at {r['long'][1]:.1f} tokens/s" if r.get("long") else ""
+            if r["long_why"]:
+                lng = f", long text FAILED, {r['long_why']}"
+            t.append(f"{r['name']}: writing {r['write']:.1f} tokens/s, reading {r['read']:.1f} tokens/s, card {r['card']} MiB{ram}{lng}")
         else:
             t.append(f"{r['name']}: FAILED, {r['why']}")
         if r["note"]:
@@ -228,6 +284,7 @@ def main():
     ap.add_argument("--out", default="report.txt")
     ap.add_argument("--port", type=int, default=18080)
     ap.add_argument("--force", action="store_true", help="start even if there seems to be too little free RAM")
+    ap.add_argument("--long", type=int, default=0, help="also read a long text of about this many tokens (like 10000)")
     a = ap.parse_args()
     model = os.path.abspath(a.model)   # not resolve(): a split part linked from the Hugging Face cache must keep its name
     if not Path(model).is_file():
@@ -269,7 +326,7 @@ def main():
 
     def run(name, more, ours=False):
         save(name)   # as test.ps1: there is a report even if the PC stops during this one
-        rows.append(measure(name, a.exe, model, more, ours, logdir, a.port))
+        rows.append(measure(name, a.exe, model, more, ours, logdir, a.port, a.long))
 
     run(f"our cache, {slots} experts a layer", ["--moe-cache-nopause", str(slots)], True)
     size, same = rows[0]["size"], "the same"
@@ -279,7 +336,7 @@ def main():
     run("no cache, experts on the processor", [])
     text = save()
     print("\n" + text)
-    bad = sum(not r["ok"] for r in rows)
+    bad = sum(not r["ok"] or bool(r["long_why"]) for r in rows)
     sys.exit(2 if bad else 0)
 
 
