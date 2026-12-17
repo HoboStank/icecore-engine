@@ -538,8 +538,14 @@ struct llama_moe_cache::impl {
                 }
                 std::sort(on_cpu.begin(), on_cpu.end());
                 if (on_cpu.size() == layer_count()) {
-                    why = "the GPU can not read the experts of layer " + std::to_string(on_cpu[0]) + " in RAM by itself. they must be in pinned memory: "
-                        "start with --load-mode none, and check that enough RAM is free";
+                    why = "the GPU can not read the experts of layer " + std::to_string(on_cpu[0]) + " in RAM by itself. they must be in pinned memory: ";
+                    if (model.load_ram_fallback) {
+                        why += "the model was loaded with mmap, because too little RAM was free for --load-mode none (see the lines above). "
+                            "close other programs to free RAM and start again, or set LLAMA_LOAD_RAM_CHECK=0 to load it with --load-mode none anyway "
+                            "(at your own risk: filling the RAM can freeze the PC)";
+                    } else {
+                        why += "start with --load-mode none, and check that enough RAM is free";
+                    }
                 }
             } else if (why.empty()) {
                 // without allocation (memory estimate) the experts have no address yet: the memory of the GPU lookup is measured

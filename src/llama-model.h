@@ -1009,6 +1009,9 @@ struct llama_model {
     int64_t t_load_us  = 0;
     int64_t t_start_us = 0;
 
+    // true when --load-mode none (or dio) found too little free RAM and the model was loaded again with mmap
+    bool load_ram_fallback = false;
+
     explicit llama_model(const llama_model_params & params);
     virtual ~llama_model();
 

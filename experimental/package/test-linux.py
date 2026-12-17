@@ -27,7 +27,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 FELLBACK = re.compile(r"the lookup can not run on the GPU|using the lookup on the CPU|MoE cache is disabled")
 RATE = re.compile(r"lookup after \d+ small")
 PARTLY = re.compile(r"the lookup runs on the GPU for \d+ of \d+ layers|the CPU lookup uses the same")
