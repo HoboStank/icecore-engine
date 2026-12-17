@@ -32,6 +32,7 @@ FELLBACK = re.compile(r"the lookup can not run on the GPU|using the lookup on th
 RATE = re.compile(r"lookup after \d+ small")
 PARTLY = re.compile(r"the lookup runs on the GPU for \d+ of \d+ layers|the CPU lookup uses the same")
 PINNED = re.compile(r"could not pin [\d.]+ MiB of RAM")
+NOFIT = re.compile(r"--load-mode \w+ needs [\d.]+ MiB of RAM|loaded again with mmap")   # too little free RAM
 INFO = re.compile(r"llama_moe_cache|MoE cache|ggml_cuda_init|slots per layer|prompt mode")
 QUESTIONS = [
     "Write a Python function that checks whether a text is a palindrome, and explain it.",
@@ -176,13 +177,20 @@ def measure(name, exe, model, more, ours, logdir, port, long=0):
         m = re.search(r"MoE cache size =\s*([\d.]+) MiB", l)
         if m:
             out["size"] += float(m.group(1))
+    ramlog = [l for l in lines if NOFIT.search(l)][:2]
     why = [l for l in lines if FELLBACK.search(l)][:4]
     part = [l for l in lines if PARTLY.search(l)][:2]
     pins = [l for l in lines if PINNED.search(l)]
     hits = [l for l in lines if RATE.search(l)]
-    out["log"] = why + part + pins[:1] + pins[1:][-1:]
-    out["log"] += [l for l in lines if INFO.search(l) and not (FELLBACK.search(l) or PARTLY.search(l) or RATE.search(l))][:20]
+    out["log"] = ramlog + why + part + pins[:1] + pins[1:][-1:]
+    out["log"] += [l for l in lines if INFO.search(l) and not (NOFIT.search(l) or FELLBACK.search(l) or PARTLY.search(l) or RATE.search(l))][:20]
     out["log"] += hits[:1] + (hits[-1:] if len(hits) > 1 else [])
+    short = None
+    for l in ramlog:
+        m = re.search(r"needs ([\d.]+) MiB of RAM.* plus about ([\d.]+) MiB.* only ([\d.]+) MiB is free", l)
+        if m:
+            short = (f"too little RAM was free: {m.group(3)} MiB, and the model needs {m.group(1)} MiB plus about {m.group(2)}. "
+                     "So the server loaded it with mmap instead of --load-mode none. Close other programs and run the test again")
     if ours and (why or any("CPU lookup" in h for h in hits)):
         reason = "the log gave no reason"
         for w in why:
@@ -190,6 +198,7 @@ def measure(name, exe, model, more, ours, logdir, port, long=0):
             if m:
                 reason = m.group(2)
                 break
+        reason = short or reason
         out["name"] += " (the lookup on the card did NOT run)"
         out["note"] = ("The lookup on the card did NOT run, so these numbers don't show what it can do. "
                        f"Don't compare them with llama.cpp's own cache. Reason: {reason}")
@@ -199,6 +208,9 @@ def measure(name, exe, model, more, ours, logdir, port, long=0):
             out["name"] += f" (the lookup on the card ran for {m.group(1)} of {m.group(2)} layers)"
             out["note"] = (f"Only part of the experts could be locked (pinned) in RAM, so the lookup on the card ran for "
                            f"{m.group(1)} of {m.group(2)} layers. The other {m.group(3)} used the slower lookup on the processor.")
+    elif short:
+        out["name"] += " (loaded with mmap)"
+        out["note"] = f"Loaded with mmap, because {short}."
     if not out["ok"] or out["long_why"]:
         out["log"] += ["its last lines:"] + [l for l in lines if not RATE.search(l)][-12:]
     if not out["ok"]:

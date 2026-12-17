@@ -2003,6 +2003,41 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     load_prec_policy(ml);
 
+    // --load-mode none (or dio) reads the tensors that stay in RAM into buffers of their own, often pinned ones, which
+    // the OS can not page out. If they need more than the RAM that is free, the PC runs out of memory while loading and
+    // can freeze, with no error. So check before anything is allocated: llama_model_load_from_file then loads again
+    // with mmap. LLAMA_LOAD_RAM_CHECK=0 switches the check off
+    if (!ml.use_mmap && !ml.no_alloc &&
+            (params.load_mode == LLAMA_LOAD_MODE_NONE || params.load_mode == LLAMA_LOAD_MODE_DIRECT_IO)) {
+        const char * env   = getenv("LLAMA_LOAD_RAM_CHECK");
+        const auto   ram   = llama_ram_available();
+        if (ram.known && !(env != nullptr && strcmp(env, "0") == 0)) {
+            size_t need = 0;
+            for (auto & [ctx_key, ctx_ptr] : ml.ctx_map) {
+                ggml_context * ctx = ctx_ptr.get();
+                if (ctx_key.lazy || ggml_get_first_tensor(ctx) == nullptr) {
+                    continue; // lazy contexts are mapped whatever the load mode
+                }
+                ggml_backend_dev_t dev = ggml_backend_buft_get_device(ctx_key.buft);
+                // pinned host buffers (CUDA_Host), the CPU buffer and the CPU's extra buffers (repack) are all in RAM
+                if (ggml_backend_buft_is_host(ctx_key.buft) || dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                    need += ggml_backend_alloc_ctx_tensors_from_buft_size(ctx, ctx_key.buft);
+                }
+            }
+            const size_t reserve = 1024ull*1024*1024; // for the system, the context and the program itself
+            LLAMA_LOG_INFO("%s: the tensors kept in RAM need %.0f MiB, %.0f MiB of RAM is free\n", __func__,
+                need / 1024.0 / 1024.0, ram.free / 1024.0 / 1024.0);
+            if (need + reserve > ram.free + ram.extra) {
+                throw llama_not_enough_ram_error(format(
+                    "--load-mode %s needs %.0f MiB of RAM for the tensors kept in RAM, plus about %.0f MiB for the rest, "
+                    "but only %.0f MiB is free%s. Loading it like this can fill the RAM and freeze the PC",
+                    llama_load_mode_name(params.load_mode), need / 1024.0 / 1024.0, reserve / 1024.0 / 1024.0,
+                    ram.free / 1024.0 / 1024.0,
+                    ram.extra > 0 ? format(" (and about %.0f MiB more could come from other programs)", ram.extra / 1024.0 / 1024.0).c_str() : ""));
+            }
+        }
+    }
+
     ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());
 

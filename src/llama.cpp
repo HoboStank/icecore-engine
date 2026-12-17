@@ -312,7 +312,8 @@ static bool llama_prepare_model_devices(const llama_model_params & params, llama
     return true;
 }
 
-// Returns 0 on success, -1 on error, and -2 on cancellation via llama_progress_callback
+// Returns 0 on success, -1 on error, -2 on cancellation via llama_progress_callback,
+// and -3 when --load-mode none (or dio) would need more RAM than is free (nothing is allocated then)
 static std::pair<int, llama_model *> llama_model_load(struct gguf_context * metadata, llama_model_set_tensor_data_t set_tensor_data, void * set_tensor_data_ud,
         const std::string & fname, std::vector<std::string> & splits, FILE * file, llama_model_params & params) {
     try {
@@ -370,6 +371,9 @@ static std::pair<int, llama_model *> llama_model_load(struct gguf_context * meta
         }
 
         return {0, model_ptr.release()};
+    } catch (const llama_not_enough_ram_error & err) {
+        LLAMA_LOG_WARN("%s: %s\n", __func__, err.what());
+        return {-3, nullptr};
     } catch (const std::exception & err) {
         LLAMA_LOG_ERROR("%s: error loading model: %s\n", __func__, err.what());
         return {-1, nullptr};
@@ -425,7 +429,41 @@ static struct llama_model * llama_model_load_from_file_impl(
         };
     }
 
-    const auto [status, model] = llama_model_load(metadata, set_tensor_data, set_tensor_data_ud, path_model, splits, file, params);
+    // the loader moves the position of the caller's file, and a second load must start where the first one did
+#ifdef _WIN32
+    const int64_t file_start = file != nullptr ? _ftelli64(file) : -1;
+#else
+    const int64_t file_start = file != nullptr ? (int64_t) ftello(file) : -1;
+#endif
+
+    auto res = llama_model_load(metadata, set_tensor_data, set_tensor_data_ud, path_model, splits, file, params);
+    if (res.first == -3) {
+        if (metadata == nullptr && llama_mmap::SUPPORTED) {
+            LLAMA_LOG_WARN("%s: so it is loaded again with mmap (--load-mode mmap). Things that need the model in RAM of its own, "
+                "like the MoE lookup on the GPU, then run on the CPU and are slower. Free some RAM, "
+                "or set LLAMA_LOAD_RAM_CHECK=0 to load it with --load-mode %s anyway\n",
+                __func__, llama_load_mode_name(params.load_mode));
+            params.load_mode = LLAMA_LOAD_MODE_MMAP;
+            if (file != nullptr) {
+#ifdef _WIN32
+                // the loader moves the Windows file handle under the FILE, so the C runtime can take its old buffer for the
+                // start of the file and not seek at all. Going to the end first makes it drop the buffer
+                const bool ok = file_start >= 0 && _fseeki64(file, 0, SEEK_END) == 0 && _fseeki64(file, file_start, SEEK_SET) == 0;
+#else
+                const bool ok = file_start >= 0 && fseeko(file, (off_t) file_start, SEEK_SET) == 0;
+#endif
+                if (!ok) {
+                    LLAMA_LOG_ERROR("%s: can not go back to the start of the model in the file\n", __func__);
+                    return nullptr;
+                }
+            }
+            res = llama_model_load(metadata, set_tensor_data, set_tensor_data_ud, path_model, splits, file, params);
+        } else {
+            LLAMA_LOG_ERROR("%s: free some RAM, or set LLAMA_LOAD_RAM_CHECK=0 to load it anyway\n", __func__);
+            res.first = -1;
+        }
+    }
+    const auto [status, model] = res;
     GGML_ASSERT(status <= 0);
     if (status < 0) {
         if (status == -1) {
