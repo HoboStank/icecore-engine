@@ -4,7 +4,7 @@ A changed copy of [llama.cpp](https://github.com/ggml-org/llama.cpp) for big exp
 
 The experts sit in your normal RAM, and the card keeps the ones you use most. llama.cpp can already do that. Here the card looks them up and fetches the missing ones **by itself**, without waiting for the processor in the middle of every token.
 
-**This is a test version.** Against llama.cpp's own cache it wrote 30% faster on my RTX 5090, 7% faster on a 5070 Ti and about the same on a 3080 Ti. So I need more results, good or bad.
+**This is a test version.** Against llama.cpp's own cache it wrote 30% faster on my RTX 5090, 7 to 11% faster on a 5070 Ti and about the same on a 3080 Ti. So I need more results, good or bad.
 
 ## Test it in 4 steps
 
@@ -32,27 +32,32 @@ Tokens per second: **this one** / llama.cpp's own cache / no cache.
 |---|---|---|---|---|
 | RTX 5090 (mine) | 64 GB, Windows 11 | 128 of 256 | **179.8** / 138.1 / - | - |
 | RTX 5070 Ti | 64 GB, Windows 10 | 96 | **104.8** / 98.2 / 37.3 | **125.2** / 151.7 / 86.9 |
+| RTX 5070 Ti | 64 GB, Windows 10 | 128 | **122.9** / 110.4 / 41.7 | **164.6** / 192.6 / 97.1 |
 | RTX 3080 Ti | 64 GB, Debian | 64 | **84.4** / 83.9 / 41.9 | **121.0** / 129.2 / 113.8 |
-| RTX 3060 | 32 GB, Windows 11 | 64 | 43.6* / 43.4 / 21.9 | 70.0* / 70.8 / 58.0 |
+| RTX 3060 (0.1.2) | 32 GB, Windows 11 | 64 | **43.0** / 38.5 / 21.0 | **72.5** / 70.2 / 59.3 |
 | RTX 2080 Ti | 32 GB, Windows 11 | 64 | 48.2* / 48.1 / 23.2 | 53.5* / 53.2 / 63.6 |
 
-\* The lookup on the card didnt run here, so both numbers are llama.cpp's way. On the 3060 only part of the experts could be locked (pinned) in RAM, and that switched it off. 0.1.2 keeps it on for the locked layers.
+\* The lookup on the card didnt run here, so both numbers are llama.cpp's way. That was 0.1.0.
 
-Short questions read slower than with llama.cpp's own cache. Long texts are where it gains: 3,012 against 763 on my 5090. Nobody else has tried a long text yet.
+On the 3060 only part of the experts could be locked (pinned) in RAM, so the lookup on the card ran for 34 of 40 layers. Dont read too much into its numbers, [here's why](../experimental/MORE.md#what-the-testers-measured).
+
+Short questions mostly read slower than with llama.cpp's own cache. Long texts are where it gains: 3,012 against 763 on my 5090. On an RTX 2070 laptop a smaller model read them slower, and nobody else has sent one with Qwen4 and the lookup on the card yet.
 
 ## Which cards
 
 | Card | State |
 |---|---|
 | RTX 5090, 5070 Ti, 3080 Ti | tested |
-| RTX 3060, 2080 Ti | they run, but the lookup on the card didnt |
+| RTX 3060 | tested, lookup on the card for 34 of 40 layers |
+| RTX 2080 Ti | it runs, but the lookup on the card didnt (0.1.0) |
+| RTX 2070 laptop | lookup on the card only with a smaller model |
 | other RTX 20 to 50, GTX 16 | built for, not tested yet |
 | GTX 10 and older, AMD, Intel | no |
 
 You also need:
 - 8 GB of card memory or more. [6 GB is a try](../experimental/MORE.md#card-memory).
 - An NVIDIA driver 580 or newer.
-- RAM: 64 GB worked. 32 GB: 0.1.2 is built for it, not tested yet. 16 GB is too little: loading can freeze your PC, see [RAM](../experimental/MORE.md#ram-disk-and-processor).
+- RAM: 64 GB worked. 32 GB: one 0.1.2 report so far, the 3060. 16 GB is too little: loading can freeze your PC, see [RAM](../experimental/MORE.md#ram-disk-and-processor).
 - About 38 GB of disk, on an SSD.
 - Windows 10 or 11, 64-bit. Linux you [build yourself](../experimental/MORE.md#build-it-yourself).
 
