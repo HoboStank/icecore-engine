@@ -4,6 +4,7 @@
 
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 struct llama_model;
@@ -74,6 +75,10 @@ public:
 
     // called before each decode: logs the hits and misses of small ubatches every 64 of them
     void log_progress(int64_t n_tokens);
+
+    // the shelf for a viewer, as JSON: the counters, and which expert sits in each slot, with its age and class
+    // reads the device state of the GPU lookup, so call it between decodes, from the thread that decodes
+    std::string state_json();
 
 private:
     struct impl;

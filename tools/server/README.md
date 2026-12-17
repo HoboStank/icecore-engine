@@ -1243,6 +1243,24 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
 
 </details>
 
+### GET `/moe-cache`: the MoE cache's shelf (icecore-engine)
+
+Only with `--moe-cache-mib` or `--moe-cache-nopause`, else error 501. It is read at the next pause between two decodes,
+so it is safe to poll while the server writes. Polling it neither keeps the server awake nor wakes it: while the model is
+unloaded (`--sleep-idle-seconds`) the answer is error 503.
+
+- `lookup`: `GPU`, `CPU` or `mixed`; `n_expert_used`, `half_life` (tokens, ClassLRU) and `n_class`.
+- `totals`: `small` and `large` ubatches of the CPU lookup (`hits`, `misses`, `cpu` = misses computed on the CPU,
+  `bytes` uploaded), `gpu` (`hits`, `misses` of the GPU lookup), `copied` (experts large batches read from the cache).
+- `groups`: layers on one device that share banks. `rule` is `lru` (GPU lookup: each layer has its own slots and its
+  least recently used slot goes), `pooled_classlru` (GPU, `QWEN4_POOL_CLASS=1`) or `classlru` (CPU lookup); with both
+  ClassLRU rules the layers share the group's slots. `expert_bytes` is uploaded per miss. `slots` has one entry per slot:
+  `null` if empty, else `[layer, expert, age, class, crf]`, the age in `age_unit`, class and crf `-1` if the rule has none.
+- `layers`: per cached layer `hits`, `misses`, `cpu`, and `prompt_hits` / `prompt_misses` of the GPU lookup's prompt mode.
+- `t_us`: when it was read (the server's clock, microseconds).
+
+The same JSON is `llama_moe_cache_state_json()` in `llama.h`.
+
 ### GET `/metrics`: Prometheus compatible metrics exporter
 
 This endpoint is only accessible if `--metrics` is set.

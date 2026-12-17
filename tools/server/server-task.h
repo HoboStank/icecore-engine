@@ -32,6 +32,7 @@ enum server_task_type {
     SERVER_TASK_TYPE_GET_LORA,
     SERVER_TASK_TYPE_SET_LORA,
     SERVER_TASK_TYPE_TTS,
+    SERVER_TASK_TYPE_MOE_CACHE, // the MoE cache's shelf, read between decodes (see llama_moe_cache_state_json)
 };
 
 // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
@@ -642,6 +643,13 @@ struct server_task_result_slots : server_task_result {
     json slots_data = json::array();
 
     virtual json to_json() override;
+};
+
+// GET /moe-cache: the MoE cache's state, as llama_moe_cache_state_json writes it
+struct server_task_result_moe_cache : server_task_result {
+    json data;
+
+    virtual json to_json() override { return data; }
 };
 
 struct server_task_result_slot_save_load : server_task_result {
