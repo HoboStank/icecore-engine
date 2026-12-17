@@ -62,7 +62,7 @@ Short questions mostly read slower than with llama.cpp's own cache. Long texts a
 You also need:
 - 8 GB of card memory or more. [6 GB is a try](https://github.com/HoboStank/icecore-engine/blob/icecore/experimental/MORE.md#card-memory).
 - An NVIDIA driver 580 or newer.
-- RAM: 64 GB worked. 32 GB: one 0.1.2 report so far, the 3060. 16 GB is too little: loading can freeze your PC, see [RAM](https://github.com/HoboStank/icecore-engine/blob/icecore/experimental/MORE.md#ram-disk-and-processor).
+- RAM: 64 GB worked. 32 GB: one 0.1.2 report so far, the 3060. 16 GB is too little for the lookup on the card. Since 0.1.3 the server checks the free RAM first, and if it's too little it loads with mmap and uses the slower lookup on the processor. On a 16 GB Linux laptop an early version of this check was ready in 14 s instead of freezing. On a 16 GB Windows PC it's built for, not tested yet. See [RAM](https://github.com/HoboStank/icecore-engine/blob/icecore/experimental/MORE.md#ram-disk-and-processor).
 - About 38 GB of disk, on an SSD.
 - Windows 10 or 11, 64-bit. Linux you [build yourself](https://github.com/HoboStank/icecore-engine/blob/icecore/experimental/MORE.md#build-it-yourself).
 
