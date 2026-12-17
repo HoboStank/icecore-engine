@@ -64,6 +64,10 @@ public:
     // weight or input scales of w on the cache device: in cache-slot order, or a copy of the per-tensor scale
     ggml_tensor * get_scales(const ggml_tensor * w, llama_moe_cache_scale kind) const;
 
+    // --moe-cache-nopause: the device of the layer computes mm, the matmul of the host experts w of a ubatch that the cache turned away
+    // the scheduler would only offload it from 32 tokens on, and the CPU rounds differently: the words would depend on the split of the lookup
+    void compute_on_device(ggml_backend_sched_t sched, const ggml_tensor * w, ggml_tensor * mm) const;
+
     // ggml_backend_sched copy callback, returns false if src is not a slot map
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);
 

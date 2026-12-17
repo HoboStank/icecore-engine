@@ -143,6 +143,7 @@ Leave `--moe-cache-nopause` out and the new cache is off. The rest are environme
 - With experts in RAM the words can differ a little from having everything on the card. I think that's rounding, because prompts get read in other blocks. With an earlier build I made both read one token at a time, and then all 27 answers were identical.
 - The words can also differ a little from card to card. On the same three questions, the code for RTX 20, 30 and 40 wrote other answers than the code for my 5090. They were normal answers, just not word for word the same. I havent found out why.
 - With `QWEN4_PROMPT_STAGE=0` the words can differ from processor to processor too. I saw that on my own PC, with two versions of the processor code.
+- If only part of the experts could be pinned, the words can still differ a little from a run where all of them are. On my 5090 I only saw that when a question was 42 to 49 tokens long. Both runs used the same experts, so its rounding: the card cuts the work up in another way.
 - An 8-bit context also gives slightly other words than the official build (`-ctk q8_0 -ctv q8_0`).
 - Exact mode was only checked with the Q4_K_M file and 2 guessed tokens. With 2-bit and 3-bit files it isnt exact if you guess more than 4 ahead.
 - It's made for Qwen4-35B-A3B, and nearly all tests are with that. LFM2-8B-A1B ran too, but slower than with llama.cpp's own cache. Other expert models may work.

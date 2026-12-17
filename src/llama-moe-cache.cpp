@@ -409,6 +409,7 @@ struct llama_moe_cache::impl {
 
     // slots per layer of the lookup on the GPU, 0 = lookup on the CPU
     int32_t nopause = 0;
+    bool    nopause_asked = false; // --moe-cache-nopause is set, also if the lookup had to stay on the CPU
     std::vector<qwen4_nopause_layer> np;      // [n_layer] read by the GPU op through the op params
     std::vector<ggml_tensor *>       np_state; // [n_group] device state of the layers of the group
     std::vector<size_t>              np_stats; // [n_group] offset of the hit and miss counters in np_state
@@ -426,7 +427,7 @@ struct llama_moe_cache::impl {
     ggml_context_ptr ctx_views;
 
     impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, int32_t slots_per_layer) :
-            n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
+            n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)), nopause_asked(slots_per_layer > 0) {
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
             if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
@@ -1515,6 +1516,17 @@ llama_moe_cache::~llama_moe_cache() = default;
 
 ggml_tensor * llama_moe_cache::get_experts(const ggml_tensor * w) const {
     return pimpl->get_experts(w);
+}
+
+void llama_moe_cache::compute_on_device(ggml_backend_sched_t sched, const ggml_tensor * w, ggml_tensor * mm) const {
+    const auto it = pimpl->bindings.find(w);
+    if (!pimpl->nopause_asked || it == pimpl->bindings.end()) {
+        return;
+    }
+    ggml_backend_t backend = pimpl->backend(it->second.il);
+    if (ggml_backend_supports_op(backend, mm)) {
+        ggml_backend_sched_set_tensor_backend(sched, mm, backend);
+    }
 }
 
 llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * selected_experts) const {
