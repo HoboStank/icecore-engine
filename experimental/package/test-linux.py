@@ -146,6 +146,7 @@ def measure(name, exe, model, more, ours, logdir, port, long=0):
             out["write"], out["read"] = 1000 * n / ms, 1000 * rn / rms
             after = smi("memory.used")
             out["card"] = int(after) - int(before) if before and after else None
+            out["before"] = int(before) if before and after else None
             out["ram"] = rss_gb(p.pid)
             out["ok"] = True
             print(f"  writing {out['write']:.1f} tokens/s, reading {out['read']:.1f} tokens/s, card {out['card']} MiB")
@@ -221,6 +222,30 @@ def measure(name, exe, model, more, ours, logdir, port, long=0):
     return out
 
 
+def add_card_notes(rows, mib):
+    """Does the card memory add up? As test.ps1: the run with no cache shows what the rest of the model takes, so a run
+    with a cache should take that and its cache. In the testers' first 8 sets of runs it did, within 219 MiB. If it
+    doesn't, something else used the card too, and the speeds can't be compared."""
+    rest = rows[-1].get("card") if rows[-1]["ok"] else None
+    known = rest is not None
+    for r in rows:
+        if not r["ok"] or r["card"] is None or r["size"] <= 0:
+            continue
+        need = int(r["size"]) + (rest if known else 0)
+        takes = f"its cache and the rest of the model take {need} MiB" if known else f"its cache alone takes {need} MiB"
+        free = mib - r["before"]
+        if r["card"] < need - (1000 if known else 0) or (known and r["card"] > need + 1000):
+            say = f"The card memory doesn't add up: {r['card']} MiB measured, but {takes}."
+        elif free < need:
+            say = f"The card was too full: {free} MiB were free before it, but {takes}."
+        else:
+            continue
+        say += (" Perhaps another program used the card too. Don't compare these speeds. "
+                "Close other programs that use the card, and run the test again.")
+        r["note"] = "\n  ".join(x for x in (r["note"], say) if x)
+        print(f"\n{r['name']}\n  {say}")
+
+
 def model_gib(model):
     """The size of the model, with all its parts if it is split (...-00001-of-00003.gguf)."""
     p = Path(model)
@@ -257,7 +282,8 @@ def report(facts, rows, folders=(), now=""):
             lng = f", long text of {r['long'][0]} tokens read at {r['long'][1]:.1f} tokens/s" if r.get("long") else ""
             if r["long_why"]:
                 lng = f", long text FAILED, {r['long_why']}"
-            t.append(f"{r['name']}: writing {r['write']:.1f} tokens/s, reading {r['read']:.1f} tokens/s, card {r['card']} MiB{ram}{lng}")
+            used = f" ({r['before']} in use before it)" if r["before"] is not None else ""
+            t.append(f"{r['name']}: writing {r['write']:.1f} tokens/s, reading {r['read']:.1f} tokens/s, card {r['card']} MiB{used}{ram}{lng}")
         else:
             t.append(f"{r['name']}: FAILED, {r['why']}")
         if r["note"]:
@@ -294,6 +320,9 @@ def main():
     mib = int(smi("memory.total") or 0)
     slots = a.slots or (256 if mib >= 31500 else 192 if mib >= 23500 else 128 if mib >= 15500 else
                         64 if mib >= 11000 else 32 if mib >= 7500 else 16)
+    used = int(smi("memory.used") or 0)
+    if mib and used > mib / 4:
+        print(f"Other programs already use {used} of your card's {mib} MiB. Close them first if you can, or the speeds may not be right.")
     mem = Path("/proc/meminfo").read_text()
     total = int(re.search(r"MemTotal:\s+(\d+)", mem).group(1)) / 1024 ** 2
     avail = int(re.search(r"MemAvailable:\s+(\d+)", mem).group(1)) / 1024 ** 2
@@ -334,6 +363,7 @@ def main():
         size, same = 934 + 72.656 * slots, "about the same,"   # test.ps1's estimate for Qwen4-35B-A3B Q4_K_M
     run(f"llama.cpp's own cache, {same} {int(size)} MiB", ["--moe-cache-mib", str(int(size))])
     run("no cache, experts on the processor", [])
+    add_card_notes(rows, mib)
     text = save()
     print("\n" + text)
     bad = sum(not r["ok"] or bool(r["long_why"]) for r in rows)
