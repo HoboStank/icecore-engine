@@ -3208,13 +3208,17 @@ private:
             case SERVER_TASK_TYPE_MOE_CACHE:
                 {
                     // not taken while yielding (see above): the shelf is read between decodes, from this thread
-                    const int32_t n = llama_moe_cache_state_json(ctx_tgt, nullptr, 0);
+                    // the first try is large enough for most shelves: each call reads the device
+                    std::string buf(256*1024, '\0');
+                    int32_t n = llama_moe_cache_state_json(ctx_tgt, buf.data(), (int32_t) buf.size());
+                    if (n >= (int32_t) buf.size()) {
+                        buf.resize(n + 1);
+                        n = llama_moe_cache_state_json(ctx_tgt, buf.data(), (int32_t) buf.size());
+                    }
                     if (n < 0) {
                         send_error(task, "This server has no MoE cache. Start it with --moe-cache-mib or --moe-cache-nopause", ERROR_TYPE_NOT_SUPPORTED);
                         break;
                     }
-                    std::string buf(n + 1, '\0');
-                    llama_moe_cache_state_json(ctx_tgt, buf.data(), n + 1);
                     buf.resize(n);
 
                     auto res = std::make_unique<server_task_result_moe_cache>();
@@ -5830,7 +5834,7 @@ void server_routes::init_routes() {
     };
 
     this->get_moe_cache = [this](const server_http_req & req) {
-        auto res = create_response();
+        auto res = create_response(true); // does not wake a sleeping server
         if (queue_tasks.is_sleeping()) {
             res->error(format_error_response("The model is unloaded while the server sleeps", ERROR_TYPE_UNAVAILABLE));
             return res;

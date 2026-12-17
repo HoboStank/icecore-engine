@@ -1069,13 +1069,39 @@ struct llama_moe_cache::impl {
     std::string state_json() {
         std::string out;
         out.reserve(1 << 16);
-        char tmp[128];
-        auto add  = [&](const char * fmt, auto... v) { snprintf(tmp, sizeof(tmp), fmt, v...); out += tmp; };
-        auto addf = [&](double v) { if (std::isfinite(v)) { add("%.4g", v); } else { out += "-1"; } };
+        // never cuts an entry: a cut one would break the JSON
+        auto add = [&](const char * fmt, auto... v) {
+            char tmp[256];
+            const int n = snprintf(tmp, sizeof(tmp), fmt, v...);
+            GGML_ASSERT(n >= 0 && n < (int) sizeof(tmp));
+            out.append(tmp, n);
+        };
+        // a program that uses this library may have set a locale with a decimal comma
+        auto addf = [&](double v) {
+            if (!std::isfinite(v)) {
+                out += "-1";
+                return;
+            }
+            char tmp[32];
+            snprintf(tmp, sizeof(tmp), "%.4g", v);
+            std::replace(tmp, tmp + strlen(tmp), ',', '.');
+            out += tmp;
+        };
+        // a device name can be long and hold any character (an RPC device has its host in it)
+        auto add_str = [&](const char * s) {
+            out += '"';
+            for (; *s != '\0'; ++s) {
+                if (*s == '"' || *s == '\\') {
+                    out += '\\';
+                }
+                out += (unsigned char) *s < 0x20 ? ' ' : *s;
+            }
+            out += '"';
+        };
 
         unsigned long long gpu_hits = 0, gpu_misses = 0;
         std::vector<std::vector<uint8_t>> img(groups.size()); // the device state of each group of the GPU lookup
-        for (size_t ig = 0; ig < groups.size() && ig < np_state.size(); ++ig) {
+        for (size_t ig = 0; ig < groups.size() && ig < np_state.size() && !np.empty(); ++ig) { // no np: no memory was allocated
             if (np_state[ig] != nullptr && np_state[ig]->buffer != nullptr) {
                 img[ig].resize(ggml_nbytes(np_state[ig]));
                 ggml_backend_tensor_get(np_state[ig], img[ig].data(), 0, img[ig].size());
@@ -1090,7 +1116,9 @@ struct llama_moe_cache::impl {
         };
 
         out += "{\"schema\":\"moe_cache_state/1\",\"lookup\":\"" + lookup_name() + "\"";
-        add(",\"n_expert_used\":%d,\"half_life\":%g,\"n_class\":%d", n_expert_used, (double) moe_cache_lru::crf_half_life, moe_cache_lru::n_class);
+        add(",\"n_expert_used\":%d,\"half_life\":", n_expert_used);
+        addf(moe_cache_lru::crf_half_life);
+        add(",\"n_class\":%d", moe_cache_lru::n_class);
         auto stat = [&](const char * name, const stats & st) {
             add("\"%s\":{\"hits\":%zu,\"misses\":%zu,\"cpu\":%zu,\"bytes\":%zu}", name, st.hits, st.misses, st.cpu, st.bytes);
         };
@@ -1111,7 +1139,9 @@ struct llama_moe_cache::impl {
             }
             const char * rule = !g.gpu ? "classlru" : pool ? "pooled_classlru" : "lru";
             out += ig > 0 ? ",{" : "{";
-            add("\"id\":%zu,\"device\":\"%s\",\"lookup\":\"%s\",\"rule\":\"%s\"", ig, ggml_backend_name(devices[g.id].backend), g.gpu ? "GPU" : "CPU", rule);
+            add("\"id\":%zu,\"device\":", ig);
+            add_str(ggml_backend_name(devices[g.id].backend));
+            add(",\"lookup\":\"%s\",\"rule\":\"%s\"", g.gpu ? "GPU" : "CPU", rule);
             add(",\"n_expert\":%d,\"n_slots\":%d,\"slots_per_layer\":%d", n_expert, g.n_slots, g.layers.empty() ? 0 : g.n_slots/(int32_t) g.layers.size());
             add(",\"expert_bytes\":%zu,\"age_unit\":\"%s\"", expert_bytes, !g.gpu ? "tokens of the layer" : pool ? "ubatches of the group" : "lookups of the layer");
             out += ",\"layers\":[";

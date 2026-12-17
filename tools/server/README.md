@@ -1246,7 +1246,8 @@ If query param `?fail_on_no_slot=1` is set, this endpoint will respond with stat
 ### GET `/moe-cache`: the MoE cache's shelf (icecore-engine)
 
 Only with `--moe-cache-mib` or `--moe-cache-nopause`, else error 501. It is read at the next pause between two decodes,
-so it is safe to poll while the server writes. Polling it does not keep a sleeping server awake.
+so it is safe to poll while the server writes. Polling it neither keeps the server awake nor wakes it: while the model is
+unloaded (`--sleep-idle-seconds`) the answer is error 503.
 
 - `lookup`: `GPU`, `CPU` or `mixed`; `n_expert_used`, `half_life` (tokens, ClassLRU) and `n_class`.
 - `totals`: `small` and `large` ubatches of the CPU lookup (`hits`, `misses`, `cpu` = misses computed on the CPU,

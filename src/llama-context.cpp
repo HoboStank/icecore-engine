@@ -4178,7 +4178,12 @@ void llama_context::perf_reset() {
 }
 
 std::string llama_context::moe_cache_state_json() {
-    return moe_cache ? moe_cache->state_json() : std::string();
+    if (!moe_cache) {
+        return {};
+    }
+    // a decode without outputs may still run on the device, and it writes the state that is read here
+    synchronize();
+    return moe_cache->state_json();
 }
 
 llama_memory_breakdown llama_context::memory_breakdown() const {
