@@ -214,6 +214,9 @@ struct llama_context {
 
     llama_memory_breakdown memory_breakdown() const;
 
+    // the MoE cache's state as JSON (see llama_moe_cache::state_json), empty if the context has no MoE cache
+    std::string moe_cache_state_json();
+
     //
     // training
     //

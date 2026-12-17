@@ -3205,6 +3205,28 @@ private:
 
                     queue_results.send(std::move(res));
                 } break;
+            case SERVER_TASK_TYPE_MOE_CACHE:
+                {
+                    // not taken while yielding (see above): the shelf is read between decodes, from this thread
+                    // the first try is large enough for most shelves: each call reads the device
+                    std::string buf(256*1024, '\0');
+                    int32_t n = llama_moe_cache_state_json(ctx_tgt, buf.data(), (int32_t) buf.size());
+                    if (n >= (int32_t) buf.size()) {
+                        buf.resize(n + 1);
+                        n = llama_moe_cache_state_json(ctx_tgt, buf.data(), (int32_t) buf.size());
+                    }
+                    if (n < 0) {
+                        send_error(task, "This server has no MoE cache. Start it with --moe-cache-mib or --moe-cache-nopause", ERROR_TYPE_NOT_SUPPORTED);
+                        break;
+                    }
+                    buf.resize(n);
+
+                    auto res = std::make_unique<server_task_result_moe_cache>();
+                    res->id   = task.id;
+                    res->data = json::parse(buf);
+                    res->data["t_us"] = ggml_time_us();
+                    queue_results.send(std::move(res));
+                } break;
             case SERVER_TASK_TYPE_SLOT_SAVE:
                 {
                     const int id_slot = task.slot_action.id_slot;
@@ -5808,6 +5830,34 @@ void server_routes::init_routes() {
             res->data = res_task->to_metrics();
         }
 
+        return res;
+    };
+
+    this->get_moe_cache = [this](const server_http_req & req) {
+        auto res = create_response(true); // does not wake a sleeping server
+        if (queue_tasks.is_sleeping()) {
+            res->error(format_error_response("The model is unloaded while the server sleeps", ERROR_TYPE_UNAVAILABLE));
+            return res;
+        }
+        {
+            server_task task(SERVER_TASK_TYPE_MOE_CACHE);
+            task.id = res->rd.get_new_id();
+            res->rd.post_task(std::move(task), true); // high-priority task, taken at the next pause between decodes
+        }
+        auto result = res->rd.next([&]{
+            return req.should_stop() || queue_tasks.is_sleeping();
+        });
+        if (!result) {
+            if (!req.should_stop()) {
+                res->error(format_error_response("The model is unloaded while the server sleeps", ERROR_TYPE_UNAVAILABLE));
+            }
+            return res;
+        }
+        if (result->is_error()) {
+            res->error(result->to_json());
+            return res;
+        }
+        res->ok(result->to_json());
         return res;
     };
 
