@@ -37,14 +37,27 @@ These are for my card, on my PC. Yours will be different, because a slower PCIe 
 
 ## What the testers measured
 
-Four people have sent a report for 0.1.0, and all four got normal answers. Their numbers are in the README. They come from a few short questions, so they arent the same test as my table above. All four used a context of 8192, as the test script does, and my table has 16384 in the cache rows. The one on Linux used their own version of the script.
+Four people have sent a report for 0.1.0, and all four got normal answers. Their numbers are in the README (for the 3060 its newer 0.1.2 run). They come from a few short questions, so they arent the same test as my table above. All four used a context of 8192, as the test script does, and my table has 16384 in the cache rows. The one on Linux used their own version of the script.
 
-- **RTX 5070 Ti and 3080 Ti, 64 GB RAM:** the lookup on the card ran. Writing was 7% faster than llama.cpp's own cache on the 5070 Ti, and about the same on the 3080 Ti. Reading the short questions was slower on both.
+- **RTX 5070 Ti and 3080 Ti, 64 GB RAM:** the lookup on the card ran. Writing was 7% faster than llama.cpp's own cache on the 5070 Ti, and about the same on the 3080 Ti. Reading the short questions was slower on both. The 5070 Ti had 96 experts on the card there. With 128 its writing was 11% faster, 122.9 against 110.4, and reading was still slower.
 - **RTX 3060 and 2080 Ti, 32 GB RAM:** the lookup on the card didnt run, and it used llama.cpp's way on the processor. So those two reports say nothing about my part. It was still about twice as fast at writing as no cache. On the 2080 Ti reading was slower than with no cache.
 
 A 0.1.1 report from the 3060 then showed why it didnt run there: only part of the experts could be locked (pinned) in RAM, and then the lookup on the card switched off for all layers. Why only part could be locked there, I dont know. On my PC I made the same thing happen with a test switch, and got the same line in the log.
 
-0.1.2 keeps the lookup on the card for the layers that are locked, and uses the slower lookup on the processor for the rest. That is built for 32 GB, not tested yet on a 32 GB PC.
+0.1.2 keeps the lookup on the card for the layers that are locked, and uses the slower lookup on the processor for the rest. The 3060 has run it since, the first 0.1.2 report from a 32 GB PC:
+
+- The lookup on the card ran for 34 of 40 layers. 15,203 MiB got locked, and the next 432 MiB was refused.
+- Writing was 43.0 tokens/s against 38.5 with llama.cpp's own cache, and reading the short questions 72.5 against 70.2.
+- I wouldnt read too much into that gap. llama.cpp's own cache and no cache were both slower than in its 0.1.1 run (38.5 against 41.3, and 21.0 against 23.9), so perhaps the PC was busier this time. And 43.0 is about what it wrote before without the lookup on the card, 42.3 and 42.6 with the same file.
+
+The 2080 Ti hasnt sent a 0.1.2 report yet.
+
+There is also an **RTX 2070 laptop** (8 GB card, 16 GB RAM, PCIe gen 3 x8, Linux, built from source):
+
+- **With LFM2-8B-A1B**, a smaller model, all its experts could be locked and the lookup on the card ran for all 22 layers. So an RTX 20 card can do it. But it was slower than llama.cpp's own cache with the same memory. With 16 experts a layer it wrote 42.8 tokens/s against 66.6, and read a long text at 998 against 1,236. Why, I dont know yet.
+- **With Qwen4** 16 GB of RAM is too little, so both caches used the lookup on the processor, and they were about level. With 32 experts a layer it wrote 13.7 against 13.5, and 8.1 with no cache. (The 20.3 under [RAM](#ram-disk-and-processor) was one question by hand, this is the whole test.) A text of 7,873 tokens read at 184 against 170, and 147 with no cache.
+
+Nobody else has sent a long text with Qwen4 and the lookup on the card yet.
 
 ## Card memory
 
@@ -59,7 +72,7 @@ I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers
 ## RAM, disk and processor
 
 - The server took 20.5 GB of my RAM with the cache.
-- With 32 GB it ran twice, but only with llama.cpp's lookup. [What the testers measured](#what-the-testers-measured) says why, and what 0.1.2 changes.
+- With 32 GB and 0.1.2 the lookup on the card ran for 34 of 40 layers on the RTX 3060, the only 0.1.2 report from a 32 GB PC so far. [What the testers measured](#what-the-testers-measured) has the rest.
 - **16 GB is too little for the lookup on the card.** `--load-mode none` needs about 20 GB of free RAM with this model. Up to 0.1.2, on a 16 GB laptop the RAM filled up, the PC froze for 14 minutes, and the server never said why. The log just stopped at `loading model`.
   Now the server checks the free RAM first (in a Linux container, what the container may still use). If it's too little, it says so and loads with mmap instead, which uses llama.cpp's way on the processor. On that laptop that wrote 20.3 tokens/s with the cache, against 9.3 with no cache.
 - The model needs about 38 GB of disk. Use an SSD, because a 14 GB part of it is read from disk as needed.
@@ -119,7 +132,7 @@ Leave `--moe-cache-nopause` out and the new cache is off. The rest are environme
 |---|---|---|
 | `QWEN4_PROMPT_STAGE=0` | turns off the faster reading of prompts, saves about 0.8 GB on the card. The words can come out a bit different | on |
 | `QWEN4_PROMPT_FILL=0` | reading a prompt no longer fills empty places in the cache | on |
-| `QWEN4_POOL_CLASS=1` | another rule for what stays in the cache. More hits, but not faster on my card. Perhaps it helps on a slow PCIe slot? | off |
+| `QWEN4_POOL_CLASS=1` | another rule for what stays in the cache. More hits, but not faster on my card. On a slow PCIe slot (gen 3 x8, the RTX 2070 laptop with LFM2-8B-A1B) it wrote 11% faster with 16 experts a layer, and 3% slower with 8 | off |
 | `GGML_CUDA_PINNED_MAX_MIB=12288` | for tests: lock (pin) at most this many MiB in RAM, to see what happens on a PC where less can be locked | no limit |
 | `LLAMA_LOAD_RAM_CHECK=0` | with `--load-mode none`, loads the model like that even when there seems to be too little free RAM. Normally it checks first, and loads with mmap if the RAM is too small, because filling the RAM can freeze the PC | on |
 | `LLAMA_LOAD_RAM_FREE_MIB=9000` | for tests: the check above acts as if only this many MiB of RAM are free | what your PC says |
@@ -132,7 +145,7 @@ Leave `--moe-cache-nopause` out and the new cache is off. The rest are environme
 - With `QWEN4_PROMPT_STAGE=0` the words can differ from processor to processor too. I saw that on my own PC, with two versions of the processor code.
 - An 8-bit context also gives slightly other words than the official build (`-ctk q8_0 -ctv q8_0`).
 - Exact mode was only checked with the Q4_K_M file and 2 guessed tokens. With 2-bit and 3-bit files it isnt exact if you guess more than 4 ahead.
-- Only Qwen4-35B-A3B is tested. Other expert models may work.
+- It's made for Qwen4-35B-A3B, and nearly all tests are with that. LFM2-8B-A1B ran too, but slower than with llama.cpp's own cache. Other expert models may work.
 - Several cards in one PC: not tested.
 - It is based on llama.cpp from 4 December 2026 (59b7165), so newer llama.cpp things are missing.
 
