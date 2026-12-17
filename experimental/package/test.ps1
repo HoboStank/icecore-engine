@@ -34,7 +34,7 @@ function Hide-Private([string]$text) {
 function Write-Report([string]$now) {
     $t = $facts + ''
     foreach ($r in $rows) {
-        if ($r.ok) { $t += ('{0}: writing {1:N1} tokens/s, reading {2:N1} tokens/s, card {3:N0} MiB, RAM {4:N1} GB' -f $r.name, $r.write, $r.read, $r.card, $r.ram) }
+        if ($r.ok) { $t += ('{0}: writing {1:N1} tokens/s, reading {2:N1} tokens/s, card {3:N0} MiB ({5:N0} in use before it), RAM {4:N1} GB' -f $r.name, $r.write, $r.read, $r.card, $r.ram, $r.before) }
         else { $t += "$($r.name): FAILED, $($r.why)" }
         if ($r.note) { $t += "  $($r.note)" }
     }
@@ -57,7 +57,7 @@ function Measure-Setting([string]$name, [string]$exe, [string[]]$more, [bool]$ou
     Write-Host "`n$name"
     $null = Write-Report $name
     $log = Join-Path $script:dir 'test-server.log'
-    $out = [pscustomobject]@{ name = $name; ok = $false; why = ''; note = ''; write = 0.0; read = 0.0; card = 'unknown'; ram = 0.0; size = 0.0; texts = @(); log = @() }
+    $out = [pscustomobject]@{ name = $name; ok = $false; why = ''; note = ''; write = 0.0; read = 0.0; card = 'unknown'; before = 'unknown'; ram = 0.0; size = 0.0; texts = @(); log = @() }
     $p = $null; $files = @(); $copies = @(); $step = 'while starting'
     try {
         foreach ($try in 0..9) {                                # a port that nobody uses
@@ -95,7 +95,7 @@ function Measure-Setting([string]$name, [string]$exe, [string[]]$more, [bool]$ou
         $step = 'after the last answer'
         $out.write = 1000 * $n / $ms; $out.read = 1000 * $rn / $rms
         $after = (Get-Card 'memory.used') -as [int]
-        if ($null -ne $before -and $null -ne $after) { $out.card = $after - $before }
+        if ($null -ne $before -and $null -ne $after) { $out.card = $after - $before; $out.before = $before }
         $p.Refresh()
         $out.ram = $p.WorkingSet64 / 1GB
         $out.ok = $true
@@ -146,6 +146,24 @@ function Measure-Setting([string]$name, [string]$exe, [string[]]$more, [bool]$ou
     $out
 }
 
+# Does the card memory add up? The run with no cache shows what the rest of the model takes, so a run with a cache should take that and its cache.
+# In the testers' first 8 sets of runs it did, within 219 MiB. If it doesn't, something else used the card too, and the speeds can't be compared.
+function Add-CardNotes {
+    $rest = $rows[-1].card
+    $known = $rows[-1].ok -and $rest -is [int]
+    foreach ($r in $rows) {
+        if (-not $r.ok -or $r.card -isnot [int] -or $r.size -le 0) { continue }
+        $need = [int]$r.size + $(if ($known) { $rest } else { 0 })
+        $sum = if ($known) { 'its cache and the rest of the model take {0:N0} MiB' -f $need } else { 'its cache alone takes {0:N0} MiB' -f $need }
+        if ($r.card -lt $need - $(if ($known) { 1000 } else { 0 }) -or ($known -and $r.card -gt $need + 1000)) { $say = "The card memory doesn't add up: {0:N0} MiB measured, but $sum." -f $r.card }
+        elseif ($mib - $r.before -lt $need) { $say = "The card was too full: {0:N0} MiB were free before it, but $sum." -f ($mib - $r.before) }
+        else { continue }
+        $say += " Perhaps another program used the card too. Don't compare these speeds. Close other programs that use the card, and run the test again."
+        $r.note = (@($r.note, $say) -ne '') -join "`r`n  "
+        Write-Host "`n$($r.name)`n  $say"
+    }
+}
+
 if (-not (Test-Path -LiteralPath $Model)) { Write-Host 'There is no such model file.'; exit 1 }
 $Model = (Resolve-Path -LiteralPath $Model).ProviderPath
 $exe = Join-Path $PSScriptRoot 'llama-server.exe'
@@ -166,6 +184,9 @@ if ($Slots -le 0 -and $mib -lt 5900) {
 if ($Slots -le 0 -and $mib -lt 7500) { Write-Host "Your card has $mib MiB. That only just fits: it needs about 5400 MiB. Close other programs that use the card." }
 if ($Slots -le 0) { $Slots = if ($mib -ge 31500) { 256 } elseif ($mib -ge 23500) { 192 } elseif ($mib -ge 15500) { 128 } elseif ($mib -ge 11000) { 64 } elseif ($mib -ge 7500) { 32 } else { 16 } }
 
+$used = (Get-Card 'memory.used') -as [int]
+if ($mib -and $used -gt $mib / 4) { Write-Host "Other programs already use $used of your card's $mib MiB. Close them first if you can, or the speeds may not be right." }
+
 $cpu = 'unknown'; $ram = 'unknown'; $sys = [Environment]::OSVersion.VersionString; $ver = 'unknown'
 try { $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim() } catch { }
 try { $os = Get-CimInstance Win32_OperatingSystem; $sys = "$($os.Caption) $($os.Version)"; $ram = '{0:N0} GB, {1:N0} GB free before the test' -f ($os.TotalVisibleMemorySize / 1MB), ($os.FreePhysicalMemory / 1MB) } catch { }
@@ -182,6 +203,7 @@ $rows += Measure-Setting "llama.cpp's own cache, $same $([int]$size) MiB" $exe @
 if ($Official) { $rows += Measure-Setting "the official build with its own cache, $([int]$size) MiB" (Join-Path $Official 'llama-server.exe') @('--moe-cache-mib', "$([int]$size)") }
 $rows += Measure-Setting 'no cache, experts on the processor' $exe @()
 
+Add-CardNotes
 $report = Write-Report ''
 Write-Host "`n$report`n"
 $bad = @($rows | Where-Object { -not $_.ok }).Count
