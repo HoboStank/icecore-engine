@@ -91,8 +91,15 @@ def rss_gb(pid):
         return None
 
 
+def failure(step, e, p):
+    if p and p.poll() is not None:
+        return f"the server stopped {step}, with exit code {p.returncode}"
+    return f"{step}: {e}"
+
+
 def measure(name, exe, model, more, ours, logdir, port, long=0):
-    out = {"name": name, "ok": False, "size": 0.0, "texts": [], "log": [], "note": None, "why": None}
+    out = {"name": name, "ok": False, "size": 0.0, "texts": [], "log": [], "note": None, "why": None,
+           "long_why": None}
     log = logdir / (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") + ".log")
     port = free_port(port)
     url = f"http://127.0.0.1:{port}"
@@ -136,26 +143,27 @@ def measure(name, exe, model, more, ours, logdir, port, long=0):
                     t = r["timings"]
                     n += t["predicted_n"]; ms += t["predicted_ms"]; rn += t["prompt_n"]; rms += t["prompt_ms"]
             out["write"], out["read"] = 1000 * n / ms, 1000 * rn / rms
-            if long:
-                text = "Say in one sentence what this text is about.\n\n" + long_text(long)
-                for k in range(2):                             # the first read warms the cache up, the second counts
-                    step = f"while reading the long text ({k + 1} of 2)"
-                    r = post(url + "/v1/chat/completions", {
-                        "messages": [{"role": "user", "content": text}], "temperature": 0, "max_tokens": 20,
-                        "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False}})
-                t = r["timings"]
-                out["long"] = (t["prompt_n"], 1000 * t["prompt_n"] / t["prompt_ms"])
             after = smi("memory.used")
             out["card"] = int(after) - int(before) if before and after else None
             out["ram"] = rss_gb(p.pid)
             out["ok"] = True
             print(f"  writing {out['write']:.1f} tokens/s, reading {out['read']:.1f} tokens/s, card {out['card']} MiB")
-            if long:
-                print(f"  long text: {out['long'][0]} tokens read at {out['long'][1]:.1f} tokens/s")
+            if long:                                           # last, so if it fails the numbers above still count
+                try:
+                    text = "Say in one sentence what this text is about.\n\n" + long_text(long)
+                    for k in range(2):                         # the first read warms the cache up, the second counts
+                        step = f"while reading the long text ({k + 1} of 2)"
+                        r = post(url + "/v1/chat/completions", {
+                            "messages": [{"role": "user", "content": text}], "temperature": 0, "max_tokens": 20,
+                            "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False}})
+                    t = r["timings"]
+                    out["long"] = (t["prompt_n"], 1000 * t["prompt_n"] / t["prompt_ms"])
+                    print(f"  long text: {out['long'][0]} tokens read at {out['long'][1]:.1f} tokens/s")
+                except Exception as e:  # noqa: BLE001
+                    out["long_why"] = failure(step, e, p)
+                    print(f"  long text: FAILED, {out['long_why']}")
         except Exception as e:  # noqa: BLE001 - every failure goes in the report, as test.ps1 does
-            out["why"] = f"{step}: {e}"
-            if p and p.poll() is not None:
-                out["why"] = f"the server stopped {step}, with exit code {p.returncode}"
+            out["why"] = failure(step, e, p)
         finally:
             if p and p.poll() is None:
                 p.terminate()
@@ -191,8 +199,9 @@ def measure(name, exe, model, more, ours, logdir, port, long=0):
             out["name"] += f" (the lookup on the card ran for {m.group(1)} of {m.group(2)} layers)"
             out["note"] = (f"Only part of the experts could be locked (pinned) in RAM, so the lookup on the card ran for "
                            f"{m.group(1)} of {m.group(2)} layers. The other {m.group(3)} used the slower lookup on the processor.")
-    if not out["ok"]:
+    if not out["ok"] or out["long_why"]:
         out["log"] += ["its last lines:"] + [l for l in lines if not RATE.search(l)][-12:]
+    if not out["ok"]:
         print(f"  FAILED, {out['why']}")
     if out["note"]:
         print(f"  {out['note']}")
@@ -234,6 +243,8 @@ def report(facts, rows, folders=(), now=""):
         if r["ok"]:
             ram = f", RAM {r['ram']:.1f} GB" if r.get("ram") else ""
             lng = f", long text of {r['long'][0]} tokens read at {r['long'][1]:.1f} tokens/s" if r.get("long") else ""
+            if r["long_why"]:
+                lng = f", long text FAILED, {r['long_why']}"
             t.append(f"{r['name']}: writing {r['write']:.1f} tokens/s, reading {r['read']:.1f} tokens/s, card {r['card']} MiB{ram}{lng}")
         else:
             t.append(f"{r['name']}: FAILED, {r['why']}")
@@ -313,7 +324,7 @@ def main():
     run("no cache, experts on the processor", [])
     text = save()
     print("\n" + text)
-    bad = sum(not r["ok"] for r in rows)
+    bad = sum(not r["ok"] or bool(r["long_why"]) for r in rows)
     sys.exit(2 if bad else 0)
 
 
