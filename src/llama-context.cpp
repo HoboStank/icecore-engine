@@ -4177,6 +4177,10 @@ void llama_context::perf_reset() {
     // note: the reallocation counters are not reset - they track the lifetime totals for this context
 }
 
+std::string llama_context::moe_cache_state_json() {
+    return moe_cache ? moe_cache->state_json() : std::string();
+}
+
 llama_memory_breakdown llama_context::memory_breakdown() const {
     std::map<ggml_backend_buffer_type_t, llama_memory_breakdown_data> ret;
     for (const auto & [buft, size] : model.memory_breakdown()) {
@@ -5141,6 +5145,22 @@ int32_t llama_decode(
     }
 
     return ret;
+}
+
+int32_t llama_moe_cache_state_json(llama_context * ctx, char * buf, int32_t buf_size) {
+    if (ctx == nullptr) {
+        return -1;
+    }
+    const std::string json = ctx->moe_cache_state_json();
+    if (json.empty()) {
+        return -1;
+    }
+    if (buf != nullptr && buf_size > 0) {
+        const size_t n = std::min(json.size(), (size_t) buf_size - 1);
+        memcpy(buf, json.data(), n);
+        buf[n] = '\0';
+    }
+    return (int32_t) json.size();
 }
 
 //

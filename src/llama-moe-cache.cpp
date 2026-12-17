@@ -363,6 +363,7 @@ struct llama_moe_cache::impl {
         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
         int32_t n_used = 0;                 // experts selected per token by the graph, set by build_lookup
+        size_t hits = 0, misses = 0, cpu = 0; // of the CPU lookup of this layer, for state_json (the GPU lookup counts in lstats)
         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
         std::vector<std::array<std::vector<float>, LLAMA_MOE_CACHE_SCALE_COUNT>> scales;
     };
@@ -1056,6 +1057,143 @@ struct llama_moe_cache::impl {
             lookup_name().c_str(), n_small, hits, misses, 100.0*hits/(hits + misses));
     }
 
+    // the shelf as JSON, for a viewer (llama_moe_cache_state_json), schema "moe_cache_state/1":
+    //   lookup: "GPU", "CPU" or "mixed"; n_expert_used; half_life (tokens, ClassLRU); n_class
+    //   totals: small/large {hits, misses, cpu, bytes} of the CPU lookup, gpu {hits, misses} of the GPU lookup's counters,
+    //           copied {experts, bytes} read from the cache by large batches
+    //   groups: the layers that share banks; rule "lru" (GPU, each layer its own slots, least recently used goes),
+    //           "pooled_classlru" (GPU, QWEN4_POOL_CLASS=1) or "classlru" (CPU), both: the layers share the group's slots
+    //           tick: the clock that ages are counted in (age_unit); expert_bytes: bytes uploaded per miss
+    //           slots: one entry per slot, null if empty, else [layer, expert, age, class, crf], class and crf -1 if the rule has none
+    //   layers: per cached layer {il, group, hits, misses, cpu, prompt_hits, prompt_misses}
+    std::string state_json() {
+        std::string out;
+        out.reserve(1 << 16);
+        char tmp[128];
+        auto add  = [&](const char * fmt, auto... v) { snprintf(tmp, sizeof(tmp), fmt, v...); out += tmp; };
+        auto addf = [&](double v) { if (std::isfinite(v)) { add("%.4g", v); } else { out += "-1"; } };
+
+        unsigned long long gpu_hits = 0, gpu_misses = 0;
+        std::vector<std::vector<uint8_t>> img(groups.size()); // the device state of each group of the GPU lookup
+        for (size_t ig = 0; ig < groups.size() && ig < np_state.size(); ++ig) {
+            if (np_state[ig] != nullptr && np_state[ig]->buffer != nullptr) {
+                img[ig].resize(ggml_nbytes(np_state[ig]));
+                ggml_backend_tensor_get(np_state[ig], img[ig].data(), 0, img[ig].size());
+                const auto * st = (const unsigned long long *) (img[ig].data() + np_stats[ig]);
+                gpu_hits   += st[0];
+                gpu_misses += st[1];
+            }
+        }
+        // a pointer into the device state of group ig, as seen in its host copy
+        auto at = [&](size_t ig, const void * p) -> const uint8_t * {
+            return img[ig].data() + ((const uint8_t *) p - (const uint8_t *) np_state[ig]->data);
+        };
+
+        out += "{\"schema\":\"moe_cache_state/1\",\"lookup\":\"" + lookup_name() + "\"";
+        add(",\"n_expert_used\":%d,\"half_life\":%g,\"n_class\":%d", n_expert_used, (double) moe_cache_lru::crf_half_life, moe_cache_lru::n_class);
+        auto stat = [&](const char * name, const stats & st) {
+            add("\"%s\":{\"hits\":%zu,\"misses\":%zu,\"cpu\":%zu,\"bytes\":%zu}", name, st.hits, st.misses, st.cpu, st.bytes);
+        };
+        out += ",\"totals\":{";
+        stat("small", stats_small); out += ",";
+        stat("large", stats_large);
+        add(",\"gpu\":{\"hits\":%llu,\"misses\":%llu}", gpu_hits, gpu_misses);
+        add(",\"copied\":{\"experts\":%zu,\"bytes\":%zu}}", stats_copy.hits, stats_copy.bytes);
+
+        out += ",\"groups\":[";
+        for (size_t ig = 0; ig < groups.size(); ++ig) {
+            const group & g = groups[ig];
+            const bool on_gpu = g.gpu && !img[ig].empty();
+            const int32_t n_expert = g.ref[0]->ne[2];
+            size_t expert_bytes = 0;
+            for (size_t ip = 0; ip < g.ref.size(); ++ip) {
+                expert_bytes += g.ref[ip]->nb[2] + (g.scale_rows[ip][0] + g.scale_rows[ip][1])*sizeof(float);
+            }
+            const char * rule = !g.gpu ? "classlru" : pool ? "pooled_classlru" : "lru";
+            out += ig > 0 ? ",{" : "{";
+            add("\"id\":%zu,\"device\":\"%s\",\"lookup\":\"%s\",\"rule\":\"%s\"", ig, ggml_backend_name(devices[g.id].backend), g.gpu ? "GPU" : "CPU", rule);
+            add(",\"n_expert\":%d,\"n_slots\":%d,\"slots_per_layer\":%d", n_expert, g.n_slots, g.layers.empty() ? 0 : g.n_slots/(int32_t) g.layers.size());
+            add(",\"expert_bytes\":%zu,\"age_unit\":\"%s\"", expert_bytes, !g.gpu ? "tokens of the layer" : pool ? "ubatches of the group" : "lookups of the layer");
+            out += ",\"layers\":[";
+            for (size_t k = 0; k < g.layers.size(); ++k) {
+                add(k > 0 ? ",%d" : "%d", g.layers[k]);
+            }
+            out += "],\"slots\":[";
+            int32_t n_out = 0;
+            auto slot = [&](int32_t il, int32_t e, long long age, int cls, double crf) {
+                out += n_out++ > 0 ? "," : "";
+                if (e < 0) {
+                    out += "null";
+                    return;
+                }
+                add("[%d,%d,%lld,%d,", il, e, age, cls);
+                addf(crf);
+                out += "]";
+            };
+            if (!g.gpu) {
+                const moe_cache_lru & lru = g.lru;
+                for (int32_t s = 0; s < lru.n_slots; ++s) {
+                    const int32_t key = lru.key_of[s];
+                    if (key < 0) {
+                        slot(-1, -1, 0, 0, 0);
+                        continue;
+                    }
+                    const int32_t il = lru.key_layer(key);
+                    slot(il, lru.key_expert(key), (long long) (lru.clock[il] - lru.last_use[key]), lru.list_of[s], lru.decayed_crf(il, key));
+                }
+            } else if (on_gpu && pool) {
+                const qwen4_nopause_layer & L0 = np[g.layers[0]];
+                const auto * owner = (const int32_t  *) at(ig, L0.pool_owner);
+                const auto * last  = (const uint32_t *) at(ig, L0.pool_last);
+                const auto * cls   = (const int32_t  *) at(ig, L0.pool_cls);
+                const uint32_t tick = *(const uint32_t *) at(ig, L0.pool_tick);
+                for (int32_t s = 0; s < L0.pool_n; ++s) {
+                    const int32_t key = owner[s];
+                    if (key < 0 || key/n_expert >= (int32_t) g.layers.size()) {
+                        slot(-1, -1, 0, 0, 0);
+                        continue;
+                    }
+                    const qwen4_nopause_layer & L = np[g.layers[key/n_expert]];
+                    const int32_t e = key % n_expert;
+                    const float    crf = ((const float    *) at(ig, L.crf))[e];
+                    const uint32_t lu  = ((const uint32_t *) at(ig, L.luse))[e];
+                    slot(g.layers[key/n_expert], e, (long long) (tick - last[s]), cls[s], lu != 0 ? crf*std::exp2(-(double) (tick - lu)/QWEN4_POOL_HALF_LIFE) : 0.0);
+                }
+            } else if (on_gpu) {
+                for (int32_t il : g.layers) {
+                    const qwen4_nopause_layer & L = np[il];
+                    const auto * owner = (const int32_t  *) at(ig, L.owner);
+                    const auto * last  = (const uint32_t *) at(ig, L.last);
+                    const uint32_t tick = *(const uint32_t *) at(ig, L.tick);
+                    for (int32_t s = 0; s < L.cap; ++s) {
+                        slot(il, owner[s], (long long) (tick - last[s]), -1, -1.0);
+                    }
+                }
+            }
+            out += "]}";
+        }
+
+        out += "],\"layers\":[";
+        bool first = true;
+        for (size_t il = 0; il < layers.size(); ++il) {
+            const layer & l = layers[il];
+            if (l.ig < 0) {
+                continue;
+            }
+            unsigned long long h = l.hits, m = l.misses, ph = 0, pm = 0;
+            if (groups[l.ig].gpu && !img[l.ig].empty() && il < np.size()) {
+                const auto * ls = (const unsigned long long *) at(l.ig, np[il].lstats);
+                h += ls[0]; m += ls[1]; ph = ls[2]; pm = ls[3];
+            }
+            add(first ? "{\"il\":%zu" : ",{\"il\":%zu", il);
+            add(",\"group\":%d,\"hits\":%llu,\"misses\":%llu,\"cpu\":%zu", l.ig, h, m, l.cpu);
+            add(",\"prompt_hits\":%llu,\"prompt_misses\":%llu}", ph, pm);
+            first = false;
+        }
+        out += "]}";
+        return out;
+    }
+
     // the device that caches layer il
     ggml_backend_t backend(int32_t il) const {
         return devices[groups[layers[il].ig].id].backend;
@@ -1304,6 +1442,9 @@ struct llama_moe_cache::impl {
         st.misses += fills.size() + cpu.size();
         st.cpu    += cpu.size();
         st.bytes  += bytes;
+        l.hits   += n_hit;
+        l.misses += fills.size() + cpu.size();
+        l.cpu    += cpu.size();
 
         // the next copy synchronizes the backend before it changes the slot map again
         ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
@@ -1334,6 +1475,10 @@ llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const
 
 void llama_moe_cache::log_progress(int64_t n_tokens) {
     pimpl->log_progress(n_tokens);
+}
+
+std::string llama_moe_cache::state_json() {
+    return pimpl->state_json();
 }
 
 llama_moe_cache::~llama_moe_cache() = default;

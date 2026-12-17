@@ -1702,6 +1702,16 @@ extern "C" {
     LLAMA_API void llama_log_set(ggml_log_callback   log_callback, void *  user_data);
 
     //
+    // MoE cache [EXPERIMENTAL]
+    //
+
+    // the MoE cache's live state as JSON: its hit and miss counters, and which expert sits in each slot of the card,
+    // with the age and class of its last use (the shelf). Writes at most buf_size - 1 bytes and a NUL to buf.
+    // Returns the length of the whole JSON (call again with a larger buf if it is >= buf_size), -1 without a MoE cache.
+    // It reads the cache's device state: call it between decodes, from the thread that decodes.
+    LLAMA_API int32_t llama_moe_cache_state_json(struct llama_context * ctx, char * buf, int32_t buf_size);
+
+    //
     // Performance utils
     //
     // NOTE: Used by llama.cpp examples/tools, avoid using in third-party apps. Instead, do your own performance measurements.
