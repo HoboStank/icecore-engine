@@ -458,6 +458,9 @@ static struct llama_model * llama_model_load_from_file_impl(
                 }
             }
             res = llama_model_load(metadata, set_tensor_data, set_tensor_data_ud, path_model, splits, file, params);
+            if (res.first == 0 && res.second != nullptr) {
+                res.second->load_ram_fallback = true;
+            }
         } else {
             LLAMA_LOG_ERROR("%s: free some RAM, or set LLAMA_LOAD_RAM_CHECK=0 to load it anyway\n", __func__);
             res.first = -1;

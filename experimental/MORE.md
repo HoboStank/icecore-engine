@@ -74,7 +74,7 @@ I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers
 - The server took 20.5 GB of my RAM with the cache.
 - With 32 GB and 0.1.2 the lookup on the card ran for 34 of 40 layers on the RTX 3060, the only 0.1.2 report from a 32 GB PC so far. [What the testers measured](#what-the-testers-measured) has the rest.
 - **16 GB is too little for the lookup on the card.** `--load-mode none` needs about 20 GB of free RAM with this model. Up to 0.1.2, on a 16 GB laptop the RAM filled up, the PC froze for 14 minutes, and the server never said why. The log just stopped at `loading model`.
-  Now the server checks the free RAM first (in a Linux container, what the container may still use). If it's too little, it says so and loads with mmap instead, which uses llama.cpp's way on the processor. On that laptop that wrote 20.3 tokens/s with the cache, against 9.3 with no cache.
+  Since 0.1.3 the server checks the free RAM first (in a Linux container, what the container may still use). If it's too little, it says so and loads with mmap instead, which uses llama.cpp's way on the processor. On that laptop it was then ready in 14 s. With mmap it wrote 20.3 tokens/s with the cache, against 9.3 with no cache. On Windows the check also counts 1/16 of all RAM as free, because Windows can take some back from other programs. That part is built for, not tested on a PC that is really short of RAM yet.
 - The model needs about 38 GB of disk. Use an SSD, because a 14 GB part of it is read from disk as needed.
 - Any 64-bit processor. The zip has a part for old ones without AVX2 too.
 
@@ -177,3 +177,5 @@ python3 experimental/package/test-linux.py /path/to/Qwen4-35B-A3B-Q4_K_M-00001-o
 ```
 
 It writes `report.txt` for the **Test report** form. If there isnt enough free RAM for `--load-mode none`, it says so and stops, instead of freezing the PC. It doesnt have `-Official` yet.
+
+Add `--long 10000` to also read a long text of about 10,000 tokens in each setting, because long texts are where the cache gains most. It reads the text twice and only counts the second read, and the text is the same on every PC. `test.cmd` doesnt have this yet.

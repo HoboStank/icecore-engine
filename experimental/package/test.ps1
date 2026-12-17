@@ -6,7 +6,7 @@
 #   powershell -ExecutionPolicy Bypass -File test.ps1 -Model model.gguf [-Slots 64] [-Official C:\folder\with\the\official\llama-server]
 param([Parameter(Mandatory)][string]$Model, [int]$Slots = 0, [string]$Official = '', [int]$Port = 18080)
 $ErrorActionPreference = 'Stop'
-$version = '0.1.2'
+$version = '0.1.3'
 [Threading.Thread]::CurrentThread.CurrentCulture = [cultureinfo]::InvariantCulture         # 104.8 in every report, also on a PC that writes 104,8
 $fellback = 'the lookup can not run on the GPU|using the lookup on the CPU|MoE cache is disabled'
 $rate = 'lookup after \d+ small'
