@@ -429,6 +429,13 @@ static struct llama_model * llama_model_load_from_file_impl(
         };
     }
 
+    // the loader moves the position of the caller's file, and a second load must start where the first one did
+#ifdef _WIN32
+    const int64_t file_start = file != nullptr ? _ftelli64(file) : -1;
+#else
+    const int64_t file_start = file != nullptr ? (int64_t) ftello(file) : -1;
+#endif
+
     auto res = llama_model_load(metadata, set_tensor_data, set_tensor_data_ud, path_model, splits, file, params);
     if (res.first == -3) {
         if (metadata == nullptr && llama_mmap::SUPPORTED) {
@@ -437,6 +444,19 @@ static struct llama_model * llama_model_load_from_file_impl(
                 "or set LLAMA_LOAD_RAM_CHECK=0 to load it with --load-mode %s anyway\n",
                 __func__, llama_load_mode_name(params.load_mode));
             params.load_mode = LLAMA_LOAD_MODE_MMAP;
+            if (file != nullptr) {
+#ifdef _WIN32
+                // the loader moves the Windows file handle under the FILE, so the C runtime can take its old buffer for the
+                // start of the file and not seek at all. Going to the end first makes it drop the buffer
+                const bool ok = file_start >= 0 && _fseeki64(file, 0, SEEK_END) == 0 && _fseeki64(file, file_start, SEEK_SET) == 0;
+#else
+                const bool ok = file_start >= 0 && fseeko(file, (off_t) file_start, SEEK_SET) == 0;
+#endif
+                if (!ok) {
+                    LLAMA_LOG_ERROR("%s: can not go back to the start of the model in the file\n", __func__);
+                    return nullptr;
+                }
+            }
             res = llama_model_load(metadata, set_tensor_data, set_tensor_data_ud, path_model, splits, file, params);
         } else {
             LLAMA_LOG_ERROR("%s: free some RAM, or set LLAMA_LOAD_RAM_CHECK=0 to load it anyway\n", __func__);

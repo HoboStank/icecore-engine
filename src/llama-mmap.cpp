@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <cerrno>
 #include <algorithm>
+#include <climits>
+#include <cstdint>
 
 #ifdef __has_include
     #if __has_include(<unistd.h>)
@@ -1137,26 +1139,136 @@ void llama_prefetch(llama_memory_ranges mr) {
 #endif
 }
 
-size_t llama_ram_available() {
-#if defined(_WIN32)
-    MEMORYSTATUSEX status;
-    status.dwLength = sizeof(status);
-    return GlobalMemoryStatusEx(&status) ? (size_t) status.ullAvailPhys : 0;
-#elif defined(__linux__)
-    FILE * f = fopen("/proc/meminfo", "r");
+#if defined(__linux__)
+// the first number in a file of the cgroup file system, false if there is none ("max" is no limit)
+static bool llama_cgroup_read(const std::string & path, unsigned long long & value) {
+    FILE * f = fopen(path.c_str(), "r");
     if (f == nullptr) {
-        return 0;
+        return false;
     }
-    char line[256];
-    unsigned long long kb = 0;
-    while (fgets(line, sizeof(line), f) != nullptr) {
-        if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) {
-            break;
+    const bool ok = fscanf(f, "%llu", &value) == 1;
+    fclose(f);
+    return ok;
+}
+
+size_t llama_cgroup_ram_free(const std::string & self, const std::string & root) {
+    unsigned long long res = SIZE_MAX;
+
+    // one group: its limit, less what it uses. The file cache counts as used there, but the kernel takes it back first
+    const auto check = [&res](const std::string & dir, bool v2) {
+        unsigned long long limit = ULLONG_MAX;
+        unsigned long long value = 0;
+        // above memory.high nothing is killed, but the kernel slows the program down until it hardly moves
+        for (const char * name : { v2 ? "/memory.max" : "/memory.limit_in_bytes", v2 ? "/memory.high" : "" }) {
+            if (*name != '\0' && llama_cgroup_read(dir + name, value)) {
+                limit = std::min(limit, value);
+            }
+        }
+        unsigned long long used = 0;
+        if (limit == ULLONG_MAX || !llama_cgroup_read(dir + (v2 ? "/memory.current" : "/memory.usage_in_bytes"), used)) {
+            return;
+        }
+        unsigned long long cache = 0;
+        if (FILE * f = fopen((dir + "/memory.stat").c_str(), "r")) {
+            char key[128];
+            while (fscanf(f, "%127s %llu", key, &value) == 2) {
+                const char * name = key;
+                if (!v2) {
+                    if (strncmp(key, "total_", 6) != 0) {
+                        continue; // without total_ it is this group only, without the groups below it
+                    }
+                    name += 6;
+                }
+                if (strcmp(name, "inactive_file") == 0 || strcmp(name, "active_file") == 0) {
+                    cache += value;
+                }
+            }
+            fclose(f);
+        }
+        used = used > cache ? used - cache : 0;
+        res  = std::min(res, limit > used ? limit - used : 0);
+    };
+
+    FILE * f = fopen(self.c_str(), "r");
+    if (f == nullptr) {
+        return SIZE_MAX;
+    }
+    char buf[4096];
+    while (fgets(buf, sizeof(buf), f) != nullptr) {
+        // number:controllers:path, with 0 and no controllers for v2
+        std::string line(buf);
+        line.erase(line.find_last_not_of("\r\n") + 1);
+        const size_t c0 = line.find(':');
+        const size_t c1 = c0 == std::string::npos ? c0 : line.find(':', c0 + 1);
+        if (c1 == std::string::npos) {
+            continue;
+        }
+        const std::string ctrl = line.substr(c0 + 1, c1 - c0 - 1);
+        const bool        v2   = ctrl.empty();
+        if (!v2 && ("," + ctrl + ",").find(",memory,") == std::string::npos) {
+            continue;
+        }
+        const std::string base = v2 ? root : root + "/memory";
+        std::string       path = line.substr(c1 + 1);
+        if (path.compare(0, 3, "/..") == 0) {
+            path.clear(); // the group is outside of what this container sees
+        }
+        // a limit of any group above counts too. In a container the path can be the host's, which does not exist
+        // here, and the container's own group is then the root
+        while (true) {
+            while (!path.empty() && path.back() == '/') {
+                path.pop_back();
+            }
+            check(base + path, v2);
+            if (path.empty()) {
+                break;
+            }
+            path.erase(path.find_last_of('/') == std::string::npos ? 0 : path.find_last_of('/'));
         }
     }
     fclose(f);
-    return (size_t) kb * 1024;
-#else
-    return 0;
+    return (size_t) std::min<unsigned long long>(res, SIZE_MAX);
+}
 #endif
+
+llama_ram_info llama_ram_available() {
+    llama_ram_info res;
+#if defined(_WIN32)
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) {
+        res.known = true;
+        res.free  = (size_t) status.ullAvailPhys;
+        // ullAvailPhys leaves out what Windows can still take from other programs by moving it to the page file.
+        // testers ran with 18 and 19 GB free, right at what Qwen4-35B-A3B needs, so a small part of that counts too
+        res.extra = (size_t) (status.ullTotalPhys / 16);
+    }
+#elif defined(__linux__)
+    if (FILE * f = fopen("/proc/meminfo", "r")) {
+        char line[256];
+        unsigned long long kb = 0;
+        while (fgets(line, sizeof(line), f) != nullptr) {
+            if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) {
+                res.known = true;
+                res.free  = (size_t) kb * 1024;
+                break;
+            }
+        }
+        fclose(f);
+    }
+    // in a container /proc/meminfo can show the whole PC, but the program is killed at the container's own limit
+    const size_t cgroup = llama_cgroup_ram_free("/proc/self/cgroup", "/sys/fs/cgroup");
+    if (cgroup != SIZE_MAX) {
+        res.free  = res.known ? std::min(res.free, cgroup) : cgroup;
+        res.known = true;
+    }
+#endif
+    // for tests: act as if only this much is free, and with N+M as if M more could come from other programs
+    if (const char * env = getenv("LLAMA_LOAD_RAM_FREE_MIB")) {
+        char * end = nullptr;
+        res.known = true;
+        res.free  = (size_t) strtoull(env, &end, 10) * 1024 * 1024;
+        res.extra = *end == '+' ? (size_t) strtoull(end + 1, nullptr, 10) * 1024 * 1024 : 0;
+    }
+    return res;
 }

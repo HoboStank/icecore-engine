@@ -2010,8 +2010,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     if (!ml.use_mmap && !ml.no_alloc &&
             (params.load_mode == LLAMA_LOAD_MODE_NONE || params.load_mode == LLAMA_LOAD_MODE_DIRECT_IO)) {
         const char * env   = getenv("LLAMA_LOAD_RAM_CHECK");
-        const size_t avail = llama_ram_available();
-        if (avail > 0 && !(env != nullptr && strcmp(env, "0") == 0)) {
+        const auto   ram   = llama_ram_available();
+        if (ram.known && !(env != nullptr && strcmp(env, "0") == 0)) {
             size_t need = 0;
             for (auto & [ctx_key, ctx_ptr] : ml.ctx_map) {
                 ggml_context * ctx = ctx_ptr.get();
@@ -2026,13 +2026,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             }
             const size_t reserve = 1024ull*1024*1024; // for the system, the context and the program itself
             LLAMA_LOG_INFO("%s: the tensors kept in RAM need %.0f MiB, %.0f MiB of RAM is free\n", __func__,
-                need / 1024.0 / 1024.0, avail / 1024.0 / 1024.0);
-            if (need + reserve > avail) {
+                need / 1024.0 / 1024.0, ram.free / 1024.0 / 1024.0);
+            if (need + reserve > ram.free + ram.extra) {
                 throw llama_not_enough_ram_error(format(
                     "--load-mode %s needs %.0f MiB of RAM for the tensors kept in RAM, plus about %.0f MiB for the rest, "
-                    "but only %.0f MiB is free. Loading it like this can fill the RAM and freeze the PC",
+                    "but only %.0f MiB is free%s. Loading it like this can fill the RAM and freeze the PC",
                     llama_load_mode_name(params.load_mode), need / 1024.0 / 1024.0, reserve / 1024.0 / 1024.0,
-                    avail / 1024.0 / 1024.0));
+                    ram.free / 1024.0 / 1024.0,
+                    ram.extra > 0 ? format(" (and about %.0f MiB more could come from other programs)", ram.extra / 1024.0 / 1024.0).c_str() : ""));
             }
         }
     }
