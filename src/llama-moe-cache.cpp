@@ -1063,7 +1063,7 @@ struct llama_moe_cache::impl {
     //           copied {experts, bytes} read from the cache by large batches
     //   groups: the layers that share banks; rule "lru" (GPU, each layer its own slots, least recently used goes),
     //           "pooled_classlru" (GPU, QWEN4_POOL_CLASS=1) or "classlru" (CPU), both: the layers share the group's slots
-    //           tick: the clock that ages are counted in (age_unit); expert_bytes: bytes uploaded per miss
+    //           age_unit: the clock that ages are counted in; expert_bytes: bytes uploaded per miss
     //           slots: one entry per slot, null if empty, else [layer, expert, age, class, crf], class and crf -1 if the rule has none
     //   layers: per cached layer {il, group, hits, misses, cpu, prompt_hits, prompt_misses}
     std::string state_json() {
