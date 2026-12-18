@@ -50,7 +50,11 @@ A 0.1.1 report from the 3060 then showed why it didnt run there: only part of th
 - Writing was 43.0 tokens/s against 38.5 with llama.cpp's own cache, and reading the short questions 72.5 against 70.2.
 - I wouldnt read too much into that gap. llama.cpp's own cache and no cache were both slower than in its 0.1.1 run (38.5 against 41.3, and 21.0 against 23.9), so perhaps the PC was busier this time. And 43.0 is about what it wrote before without the lookup on the card, 42.3 and 42.6 with the same file.
 
-The 2080 Ti hasnt sent a 0.1.2 report yet.
+The 2080 Ti has run 0.1.2 too:
+
+- The lookup on the card ran for 31 of 40 layers. 15,251 MiB got locked, and the next 432 MiB was refused. That's nearly where the 3060 stopped, and both PCs have 32 GB, so perhaps Windows lets one program lock only about half the RAM. My PC locked 30 GB of its 64, so I cant check that here.
+- It was slower than llama.cpp's own cache: writing 47.6 tokens/s against 53.5, and reading the short questions 53.2 against 62.5.
+- Our cache missed more often in the same test, 126,804 misses against 76,134. On PCIe 3 every miss costs more. Why it misses more with the same 64 slots, I dont know yet.
 
 There is also an **RTX 2070 laptop** (8 GB card, 16 GB RAM, PCIe gen 3 x8, Linux, built from source):
 
@@ -72,7 +76,7 @@ I also ran the code for RTX 20, 30 and 40 on my 5090, and it gave normal answers
 ## RAM, disk and processor
 
 - The server took 20.5 GB of my RAM with the cache.
-- With 32 GB and 0.1.2 the lookup on the card ran for 34 of 40 layers on the RTX 3060, the only 0.1.2 report from a 32 GB PC so far. [What the testers measured](#what-the-testers-measured) has the rest.
+- With 32 GB and 0.1.2 the lookup on the card ran for 34 of 40 layers on the RTX 3060, and for 31 of 40 on the RTX 2080 Ti, the two 0.1.2 reports from 32 GB PCs so far. [What the testers measured](#what-the-testers-measured) has the rest.
 - **16 GB is too little for the lookup on the card.** `--load-mode none` needs about 20 GB of free RAM with this model. Up to 0.1.2, on a 16 GB laptop the RAM filled up, the PC froze for 14 minutes, and the server never said why. The log just stopped at `loading model`.
   Since 0.1.3 the server checks the free RAM first (in a Linux container, what the container may still use). If it's too little, it says so and loads with mmap instead, which uses llama.cpp's way on the processor. On that laptop, with an early version of the check, it was ready in 14 s. With mmap it wrote 20.3 tokens/s with the cache, against 9.3 with no cache. On Windows the check also counts 1/16 of all RAM as free, because Windows can take some back from other programs. That part is built for, not tested on a PC that is really short of RAM yet.
 - The model needs about 38 GB of disk. Use an SSD, because a 14 GB part of it is read from disk as needed.

@@ -9,6 +9,10 @@ This is a copy of it with changes on top. It is not an official llama.cpp build,
 |---|---|
 | Expert cache with its lookup on the card (`--moe-cache-nopause`). It builds on llama.cpp's own expert cache (`--moe-cache-mib`) | HoboStank |
 | Exact mode (`QWEN4_SAME_SMALL_BATCH`) | HoboStank |
+| The lookup on the card for only the layers whose experts could be locked (pinned), and pinning in pieces of 512 MiB (0.1.2) | HoboStank |
+| A RAM check before `--load-mode none`, with mmap when too little is free (0.1.3) | HoboStank |
+| The cache's shelf as JSON (`GET /moe-cache`) (0.1.3) | HoboStank |
+| The test scripts `test.cmd` and `test-linux.py` | HoboStank |
 | [#33702](https://github.com/ggml-org/llama.cpp/pull/33702) and [#33778](https://github.com/ggml-org/llama.cpp/pull/33778): Qwen4 guessing ahead (MTP) | Aman Gupta |
 | [#33868](https://github.com/ggml-org/llama.cpp/pull/33868): the running memory's small steps joined | Aman Gupta |
 | [#33707](https://github.com/ggml-org/llama.cpp/pull/33707): the streams' join takes in its gate | 风起 (3219378872) |
@@ -16,6 +20,8 @@ This is a copy of it with changes on top. It is not an official llama.cpp build,
 | [#33682](https://github.com/ggml-org/llama.cpp/pull/33682): sparse attention reads only the rows it needs | Miles Coviello and Pascal (ServeurpersoCom) |
 
 Our own changes were written with Claude. Each change is one commit with its author, so `git log` shows who did what.
+
+The people who tested it and sent reports are in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## Licences
 

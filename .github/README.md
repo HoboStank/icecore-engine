@@ -35,11 +35,9 @@ Tokens per second: **this one** / llama.cpp's own cache / no cache.
 | RTX 5070 Ti | 64 GB, Windows 10 | 128 | **122.9** / 110.4 / 41.7 | **164.6** / 192.6 / 97.1 |
 | RTX 3080 Ti | 64 GB, Debian | 64 | **84.4** / 83.9 / 41.9 | **121.0** / 129.2 / 113.8 |
 | RTX 3060 (0.1.2) | 32 GB, Windows 11 | 64 | **43.0** / 38.5 / 21.0 | **72.5** / 70.2 / 59.3 |
-| RTX 2080 Ti | 32 GB, Windows 11 | 64 | 48.2* / 48.1 / 23.2 | 53.5* / 53.2 / 63.6 |
+| RTX 2080 Ti (0.1.2) | 32 GB, Windows 11 | 64 | **47.6** / 53.5 / 23.1 | **53.2** / 62.5 / 60.2 |
 
-\* The lookup on the card didnt run here, so both numbers are llama.cpp's way. That was 0.1.0.
-
-On the 3060 only part of the experts could be locked (pinned) in RAM, so the lookup on the card ran for 34 of 40 layers. Dont read too much into its numbers, [here's why](../experimental/MORE.md#what-the-testers-measured).
+On the 3060 and the 2080 Ti only part of the experts could be locked (pinned) in RAM, so the lookup on the card ran for 34 and 31 of 40 layers. On the 2080 Ti it was slower than llama.cpp's own cache. Dont read too much into these two, [here's why](../experimental/MORE.md#what-the-testers-measured).
 
 Short questions mostly read slower than with llama.cpp's own cache. Long texts are where it gains: 3,012 against 763 on my 5090. On an RTX 2070 laptop a smaller model read them slower, and nobody else has sent one with Qwen4 and the lookup on the card yet.
 
@@ -49,7 +47,7 @@ Short questions mostly read slower than with llama.cpp's own cache. Long texts a
 |---|---|
 | RTX 5090, 5070 Ti, 3080 Ti | tested |
 | RTX 3060 | tested, lookup on the card for 34 of 40 layers |
-| RTX 2080 Ti | it runs, but the lookup on the card didnt (0.1.0) |
+| RTX 2080 Ti | tested, lookup on the card for 31 of 40 layers, slower than llama.cpp's own cache |
 | RTX 2070 laptop | lookup on the card only with a smaller model |
 | other RTX 20 to 50, GTX 16 | built for, not tested yet |
 | GTX 10 and older, AMD, Intel | no |
@@ -57,7 +55,7 @@ Short questions mostly read slower than with llama.cpp's own cache. Long texts a
 You also need:
 - 8 GB of card memory or more. [6 GB is a try](../experimental/MORE.md#card-memory).
 - An NVIDIA driver 580 or newer.
-- RAM: 64 GB worked. 32 GB: one 0.1.2 report so far, the 3060. 16 GB is too little for the lookup on the card. Since 0.1.3 the server checks the free RAM first, and if it's too little it loads with mmap and uses the slower lookup on the processor. On a 16 GB Linux laptop an early version of this check was ready in 14 s instead of freezing. On a 16 GB Windows PC it's built for, not tested yet. See [RAM](../experimental/MORE.md#ram-disk-and-processor).
+- RAM: 64 GB worked. 32 GB: two 0.1.2 reports so far, the 3060 and the 2080 Ti. 16 GB is too little for the lookup on the card. Since 0.1.3 the server checks the free RAM first, and if it's too little it loads with mmap and uses the slower lookup on the processor. On a 16 GB Linux laptop an early version of this check was ready in 14 s instead of freezing. On a 16 GB Windows PC it's built for, not tested yet. See [RAM](../experimental/MORE.md#ram-disk-and-processor).
 - About 38 GB of disk, on an SSD.
 - Windows 10 or 11, 64-bit. Linux you [build yourself](../experimental/MORE.md#build-it-yourself).
 
@@ -77,4 +75,4 @@ If everything fits on your card, dont use this cache. Plain `-ngl 99` is faster.
 
 [MORE.md](../experimental/MORE.md) (`MORE.txt` in the zip) has all my measurements, the command by hand, guessing ahead, the switches, the known limits and how to build it.
 
-Nearly all of this is llama.cpp by Georgi Gerganov and the ggml authors, with pull requests by others, see [CREDITS.md](../experimental/CREDITS.md) (`CREDITS.txt` in the zip). I am not a master dev, and I built my part with Claude. This isnt an official llama.cpp build, so please report problems here and not to them.
+Nearly all of this is llama.cpp by Georgi Gerganov and the ggml authors, with pull requests by others, see [CREDITS.md](../experimental/CREDITS.md) (`CREDITS.txt` in the zip). Everyone who tests it is in [CONTRIBUTORS.md](../experimental/CONTRIBUTORS.md). I am not a master dev, and I built my part with Claude. This isnt an official llama.cpp build, so please report problems here and not to them.
